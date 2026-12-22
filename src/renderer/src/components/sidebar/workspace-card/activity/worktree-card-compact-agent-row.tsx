@@ -172,13 +172,21 @@ export const CompactAgentRow = React.memo(function CompactAgentRow({
   }
   const stableMessage =
     turnHoldable && !currentMessage && held?.turn === turn ? held.message : undefined
-  const secondary = getCompactAgentSecondary(agent, now, stableMessage, presentation, t)
-  const { leadingText, trailingText } = getCompactAgentLineOrder(agent, primary, secondary, t)
+  const order = agent.childRow
+    ? null
+    : getCompactAgentLineOrder(
+        agent,
+        primary,
+        getCompactAgentSecondary(agent, now, stableMessage, presentation, t),
+        t
+      )
   const shownText = (text: string): string =>
     forkNamed && text === primary ? forkMarkedNameText(t, text) : text
   const shownNode = (text: string): React.ReactNode =>
     forkNamed && text === primary ? <ForkMarkedName name={text} /> : text
-  const rowTitle = `${shownText(leadingText)}${trailingText ? ` - ${shownText(trailingText)}` : ''}`
+  const rowTitle = order
+    ? `${shownText(order.leadingText)}${order.trailingText ? ` - ${shownText(order.trailingText)}` : ''}`
+    : undefined
   const model = agent.entry.model?.trim() ?? ''
   const shortTime = getCompactAgentTime(agent, now, intlLocale)
   const cacheTimer = usePromptCacheCountdownForPane(agent.paneKey, cacheTimerActive)
@@ -223,16 +231,16 @@ export const CompactAgentRow = React.memo(function CompactAgentRow({
         {model}
       </span>
     ) : null
-  const line = (
+  const line = order && (
     <span
       className={cn('min-w-0 flex-1 truncate', modelChip && AGENT_ROW_TITLE_BESIDE_MODEL_CHIP)}
       title={sendTargetDisabledReason ? undefined : rowTitle}
     >
-      <span className={leadClassName}>{shownNode(leadingText)}</span>
-      {trailingText && (
+      <span className={leadClassName}>{shownNode(order.leadingText)}</span>
+      {order.trailingText && (
         <span className={highlighted ? 'text-foreground/80' : 'text-muted-foreground'}>
           {' '}
-          - {shownNode(trailingText)}
+          - {shownNode(order.trailingText)}
         </span>
       )}
     </span>
