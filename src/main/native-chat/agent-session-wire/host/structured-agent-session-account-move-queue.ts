@@ -11,7 +11,7 @@ export async function withdrawMoveCard(journal: Journal, id: string) {
   return (await queue.get(id))?.state === 'waiting' && (await queue.withdraw([id])).length === 1
 }
 
-export type MoveTurn = { itemId: string; turnId: string; userItemId: string }
+export type MoveTurn = { itemId: string; turnId: string; userItemId: string; promptIds: string[] }
 
 export async function moveTurnState(journal: Journal, turn: MoveTurn, fence: number) {
   const snapshot = await journal.reads.generation({ itemIds: [turn.itemId] })
@@ -22,7 +22,6 @@ export async function moveTurnState(journal: Journal, turn: MoveTurn, fence: num
     !isRootAgentJournalItem(item) ||
     !body ||
     body.turnId !== turn.turnId ||
-    !turn.userItemId ||
     body.userItemId !== turn.userItemId ||
     new Map(snapshot.itemFences).get(turn.itemId) !== fence ||
     (await journal.reads.input({ kind: 'newest-turn' })).turn?.turnId !== turn.turnId ||
@@ -33,43 +32,62 @@ export async function moveTurnState(journal: Journal, turn: MoveTurn, fence: num
   return body.outcome ?? body.state
 }
 
-export async function captureMoveQueue(journal: Journal) {
+export function containsCards(
+  ids: readonly string[] | undefined,
+  required: readonly string[] | undefined
+) {
+  const members = new Set(ids)
+  return !!required?.every((id) => members.has(id))
+}
+
+async function readQueue(journal: Journal) {
   const queue = journal.queuedMessages
-  const read = async () => ({
+  return {
     epoch: journal.cursor().epoch,
     cards: await queue.list(),
     count: (await journal.reads.input({ kind: 'input-count' })).count,
     pending: (await journal.reads.input({ kind: 'unsettled-submissions' })).submissions.length,
     pauses: await queue.pauses(),
     floor: journal.reopenFloor()
-  })
-  const before = await read()
+  }
+}
+
+export async function captureMoveQueue(journal: Journal) {
+  return { stop: journal.stopMarks.revision(), ...(await readQueue(journal)) }
+}
+
+type Snapshot = Awaited<ReturnType<typeof readQueue>>
+function moveQueue(journal: Journal, before: Snapshot) {
+  const queue = journal.queuedMessages
   const ids = before.cards
     .filter((c) => c.state === 'waiting' && c.holdReason === null)
     .map((c) => c.messageId)
-  const blocked = ids.length > 0 && (before.pauses.length > 0 || before.floor !== null)
   let expected = before
-  const unchanged = async () => same(await read(), expected)
+  const unchanged = async (allowQueued = false) => {
+    const now = await readQueue(journal)
+    if (allowQueued) {
+      now.cards = now.cards.slice(0, expected.cards.length)
+    }
+    return same(now, expected)
+  }
   return {
-    blocked,
-    pending: before.pending,
     unchanged,
     async hold(fence: number) {
-      if (!(await unchanged())) {
-        return false
-      }
       if (!ids.length) {
         return true
       }
-      await journal.markQueueReopen(fence, 'restart')
-      expected = await read()
+      try {
+        await journal.markQueueReopen(fence, 'restart')
+      } finally {
+        expected = await readQueue(journal)
+      }
       const [pause] = expected.pauses
       return (
         same({ ...expected, pauses: before.pauses, floor: before.floor }, before) &&
         expected.pauses.length === 1 &&
         pause.reason === 'restarted' &&
         pause.since?.epoch === before.epoch &&
-        ids.every((id) => pause.messageIds?.includes(id))
+        containsCards(pause.messageIds, ids)
       )
     },
     async release(fence: number, current: () => boolean) {
@@ -82,7 +100,7 @@ export async function captureMoveQueue(journal: Journal) {
         pauses[0].reason === 'restarted' &&
         same(pauses[0].since, expected.pauses[0].since) &&
         same(journal.reopenFloor(), expected.floor) &&
-        pauses[0].messageIds?.every((id) => expected.pauses[0].messageIds?.includes(id)) &&
+        containsCards(expected.pauses[0].messageIds, pauses[0].messageIds) &&
         current()
       ) {
         await liftStructuredQueueRestartHold(journal, fence)
@@ -95,23 +113,28 @@ export async function checkMoveWork(
   host: Host,
   journal: Journal,
   input: AccountMove
-): Promise<Result | Awaited<ReturnType<typeof captureMoveQueue>>> {
+): Promise<Result | ReturnType<typeof moveQueue>> {
   const { record, turn } = input
   const work = await host.currentWork(record.sessionId)
   if (
+    !input.queue ||
     !work ||
-    work.hasActionablePrompt() ||
+    !same(work.actionablePromptIds(), turn?.promptIds ?? []) ||
     work.working() !== !!turn ||
     work.activeTurn()?.item.itemId !== turn?.itemId ||
     (await journal.stopMarks.personStopDecides(turn?.turnId ?? null))
   ) {
-    return { outcome: 'refused' }
+    return { outcome: 'refused', reason: 'work-changed' }
   }
-  const queue = await captureMoveQueue(journal)
-  if (queue.pending) {
-    return { outcome: 'refused' }
+  const { stop: _stop, ...before } = input.queue
+  const queue = moveQueue(journal, before)
+  if (!(await queue.unchanged())) {
+    return { outcome: 'superseded' }
   }
-  if (turn && queue.blocked) {
+  if (before.pending) {
+    return { outcome: 'refused', reason: 'send-in-progress' }
+  }
+  if (before.pauses.length || before.floor) {
     return { outcome: 'refused', reason: 'queue-paused' }
   }
   if (turn && (await moveTurnState(journal, turn, record.lease.runtimeFence)) !== 'running') {

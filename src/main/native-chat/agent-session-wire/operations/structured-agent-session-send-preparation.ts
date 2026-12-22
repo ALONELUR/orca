@@ -1,6 +1,6 @@
 import type { TargetAccount } from '../../../runtime/agent-session/launch/structured-agent-account-route'
 import type { StructuredSendHostParams } from '../delivery/structured-agent-session-send-admission'
-import { bindTarget } from '../host/structured-agent-session-account-move-transition'
+import { bindTarget, moving } from '../host/structured-agent-session-account-move-transition'
 import { withdrawMoveCard } from '../host/structured-agent-session-account-move-queue'
 import type { TurnOutcome } from './structured-agent-session-turns'
 import type { AgentSessionSendResult } from '../../../../shared/agent-session/agent-session-wire'
@@ -242,7 +242,9 @@ export async function finishHostSend(
   try {
     const sent = await send()
     if (sent.ok) {
-      if (move && 'queued' in sent.value) {
+      if (!move) {
+        moving.get(ctx.journal)?.('queued' in sent.value)
+      } else if ('queued' in sent.value) {
         throw new RestartContinuationSupersededError()
       }
       await params.admitted?.()

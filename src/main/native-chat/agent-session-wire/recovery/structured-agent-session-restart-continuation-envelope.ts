@@ -12,11 +12,15 @@ export function restartContinuationBody(
   marker: Pick<AgentSessionResumeMarker, 'activity'>,
   claim?: AgentJournalConnectorClaim
 ): AgentJournalMessageItem {
+  const text =
+    'accountMove' in marker
+      ? 'This chat moved to another account. Check whether your last action completed before repeating it, then carry on with the interrupted work. Ask again for any unanswered question or approval you still need.'
+      : restartContinuationMessage(marker)
   return {
     kind: 'message',
     role: 'user',
     origin: 'restart-continuation',
-    blocks: [{ type: 'text', text: restartContinuationMessage(marker) }],
+    blocks: [{ type: 'text', text }],
     ...(claim ? { connectorClaim: claim } : {})
   }
 }

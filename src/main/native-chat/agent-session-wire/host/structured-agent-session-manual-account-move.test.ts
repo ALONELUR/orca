@@ -1,15 +1,15 @@
-import { readAgentJournalTurn } from '../../../../shared/agent-session/lifecycle/records/agent-session-turn-record'
+import {
+  ask,
+  busy,
+  setup,
+  rig,
+  enqueue
+} from './structured-agent-session-manual-account-move.test-fixture'
 import { AgentSessionAcquisitionRootExitObservedError } from '../acquisition/structured-agent-session-acquisition-errors'
 import { moving } from './structured-agent-session-account-move-transition'
-import { expect, it, afterEach, vi } from 'vitest'
-import { join } from 'node:path'
-import { agentJournalSubmissionKey } from '../../../../shared/agent-session/journal/agent-session-journal-item-key'
+import { expect, it, vi } from 'vitest'
 import { AGENT_JOURNAL_THREAD_SCOPE } from '../../../../shared/agent-session/journal/agent-session-journal-types'
-import {
-  QUEUED_RIG_CALLER,
-  createQueuedMessageTestRig,
-  type QueuedMessageTestRig
-} from './testing/structured-agent-session-queued-message-rig.test-fixture'
+import { QUEUED_RIG_CALLER } from './testing/structured-agent-session-queued-message-rig.test-fixture'
 import {
   HOST_TEST_NOW,
   HOST_TEST_SESSION as id,
@@ -17,118 +17,6 @@ import {
   hostTestOperationId
 } from './testing/structured-agent-session-host-test-data.test-fixture'
 import { eventually } from './testing/structured-agent-session-queued-message-rig-provider.test-fixture'
-import type { AccountMove } from './structured-agent-session-account-move-transition'
-
-let rig: QueuedMessageTestRig
-afterEach(async () => {
-  await rig?.dispose()
-})
-async function setup() {
-  let root = ''
-  rig = await createQueuedMessageTestRig({
-    beforeAttach: (_, dir) => {
-      root = dir
-    },
-    restartable: true,
-    probeOwner: async () => ({ outcome: 'pid-absent' }),
-    wrapAdapter: (adapter) => ({
-      ...adapter,
-      steeringMode: () => 'queue',
-      acquire: async (request) => {
-        const acquired = await adapter.acquire(request)
-        const accountId = request.targetAccount?.accountId ?? 'a'
-        const path = join(root, accountId)
-        return {
-          ...acquired,
-          launchAccount: {
-            kind: 'fresh',
-            route: 'managed',
-            accountId,
-            accountHome: { variable: 'CODEX_HOME', path },
-            preparedCodexHome: path
-          }
-        }
-      }
-    })
-  })
-  const session = rig.host.collaboratorsForTests().sessions.get(id)!
-  await eventually(() => expect(session.child?.phase).toBe('ready'))
-  return async (): Promise<AccountMove> => {
-    const active = (await rig.host.currentWork(id))?.activeTurn()
-    const record = rig.store.requireWritableRecord(id)
-    return {
-      record,
-      hasActiveWorkerDispatch: () => false,
-      child: session.child ?? undefined,
-      cursor: session.journal.cursor(),
-      turn: active
-        ? {
-            itemId: active.item.itemId,
-            turnId: active.turnId,
-            userItemId: readAgentJournalTurn(active.item.body)!.userItemId!
-          }
-        : undefined,
-      facts: {
-        executionHostId: record.location.executionHostId,
-        provider: 'codex',
-        hostCredentials: true,
-        selectedId: 'b',
-        autoSwitch: false,
-        availability: new Map([['b', 'available']])
-      },
-      accountId: 'b',
-      operationId: hostTestOperationId(),
-      deadline: Date.now() + 5000,
-      signal: new AbortController().signal,
-      current: () => true
-    }
-  }
-}
-async function busy(waiting = true) {
-  const snapshot = await setup()
-  const work = await rig.workingSend()
-  await rig.settleAccepted(work, 'work')
-  await rig.journal().appendItem(
-    { provider: 'codex', threadId, turnId: 'work', ordinal: 0 },
-    {
-      kind: 'turn',
-      turnId: 'work',
-      startedAt: HOST_TEST_NOW,
-      userItemId: agentJournalSubmissionKey(work),
-      state: 'running'
-    },
-    { fence: 1, turnScope: AGENT_JOURNAL_THREAD_SCOPE }
-  )
-  if (!waiting) {
-    return snapshot
-  }
-  for (const text of ['first', 'second', 'mail']) {
-    const queued = rig.send(
-      text,
-      'queue-if-active',
-      text === 'mail'
-        ? {
-            internal: true,
-            from: {
-              kind: 'agent',
-              senders: [],
-              orchestration: {
-                message: 'mail-notice',
-                mailbox: 'term_b',
-                dispatchId: null,
-                messages: []
-              }
-            }
-          }
-        : {}
-    )
-    expect(await queued.result).toMatchObject({
-      ok: true,
-      value: { queued: { messageId: queued.id } }
-    })
-  }
-  return snapshot
-}
 it('saves a sleeping destination without another start and rejects the old revision', async () => {
   const snapshot = await setup()
   const initial = await snapshot()
@@ -145,34 +33,76 @@ it('saves a sleeping destination without another start and rejects the old revis
   expect((await rig.host.moveAccount(cold)).outcome).toBe('superseded')
   expect(rig.starts).toHaveBeenCalledTimes(1)
 })
-it('continues the interrupted handle before the original cards', async () => {
-  const snapshot = await busy()
-  const cards = await rig.drafts()
-  expect(cards).toHaveLength(3)
-  const input = await snapshot()
-  expect(input.turn).toBeDefined()
-  const pending = rig.host.moveAccount(input)
-  const outcome = await Promise.race([
-    pending,
-    eventually(() => expect(rig.dispatch).toHaveBeenCalledTimes(2)).then(() => null)
-  ])
-  expect(outcome).toBeNull()
-  expect(rig.dispatch.mock.calls[1][0].clientMessageId).toBe(input.operationId)
-  expect((await rig.drafts()).map((c) => c.messageId)).toEqual(cards.map((c) => c.messageId))
-  await rig.settleAccepted(input.operationId, 'continued')
-  expect(await pending).toEqual({ outcome: 'continued' })
-  expect(rig.store.getRecord(id)?.launchedAccount?.accountId).toBe('b')
-  expect((await rig.journal().stopMarks.latest())?.event.reason).toBe('host-stop')
-  for (const card of cards) {
-    await eventually(async () =>
-      expect((await rig.handoff(card.messageId))?.handedOverAt).toBeDefined()
+it.each(['approval', 'question'] as const)(
+  'interrupts an open %s and continues before queued mail and typed input',
+  async (kind) => {
+    const snapshot = await busy()
+    const cards = await rig.drafts()
+    const before = await snapshot()
+    await ask(kind, before.turn!.itemId)
+    expect((await rig.host.moveAccount(before)).outcome).toBe('refused')
+    const input = await snapshot()
+    expect(input.turn?.promptIds).toHaveLength(1)
+    await rig.store.renewLeases([
+      {
+        sessionId: id,
+        fence: 1,
+        now: HOST_TEST_NOW + 10000,
+        childProbe: { outcome: 'identity-matched', matchedOn: ['held-child'] }
+      }
+    ])
+    await rig
+      .journal()
+      .appendItem(
+        { provider: 'codex', threadId, turnId: 'work', ordinal: 1 },
+        { kind: 'message', role: 'assistant', blocks: [{ type: 'text', text: 'more' }] },
+        { fence: 1, turnScope: { kind: 'turn', turnItemId: input.turn!.itemId } }
+      )
+    const release = rig.holdNextStart()
+    const pending = rig.host.moveAccount(input)
+    await eventually(() => expect(rig.starts).toHaveBeenCalledTimes(2))
+    const ids = cards.map((c) => c.messageId)
+    ids.push(await enqueue('mail'))
+    release()
+    const outcome = await Promise.race([
+      pending,
+      eventually(() => expect(rig.dispatch).toHaveBeenCalledTimes(2)).then(() => null)
+    ])
+    expect(outcome).toBeNull()
+    expect(rig.dispatch.mock.calls[1][0].clientMessageId).toBe(input.operationId)
+    expect((await rig.journal().reads.item(input.turn!.promptIds[0]))?.body).toMatchObject({
+      kind,
+      resolution: { state: 'cancelled', selectedOptionId: null }
+    })
+    const answer = { itemId: input.turn!.promptIds[0], expectedRevision: 1, optionId: 'yes' }
+    const envelope = rig.envelope(answer, `agentSession.respondTo:${kind}`, hostTestOperationId())
+    const late = await rig.host.respondToPrompt(QUEUED_RIG_CALLER, {
+      ...answer,
+      kind,
+      envelope: {
+        ...envelope,
+        expectedRuntimeFence: rig.store.requireWritableRecord(id).lease.runtimeFence
+      }
+    })
+    expect(late.ok).toBe(false)
+    ids.push(await enqueue('typed'))
+    expect((await rig.drafts()).map((c) => c.messageId)).toEqual(ids)
+    await rig.settleAccepted(input.operationId, 'continued')
+    expect(await pending).toEqual({ outcome: 'continued' })
+    expect(rig.store.getRecord(id)?.launchedAccount?.accountId).toBe('b')
+    expect((await rig.journal().stopMarks.latest())?.event.reason).toBe('host-stop')
+    for (const messageId of ids) {
+      await eventually(async () =>
+        expect((await rig.handoff(messageId))?.handedOverAt).toBeDefined()
+      )
+      await rig.settleAccepted(await rig.handoffId(messageId), messageId)
+    }
+    expect(rig.dispatch.mock.calls.slice(2).map(([call]) => call.clientMessageId)).toEqual(
+      await Promise.all(ids.map((messageId) => rig.handoffId(messageId)))
     )
-    await rig.settleAccepted(await rig.handoffId(card.messageId), card.messageId)
-  }
-  expect(rig.dispatch.mock.calls.slice(2).map(([call]) => call.clientMessageId)).toEqual(
-    await Promise.all(cards.map((c) => rig.handoffId(c.messageId)))
-  )
-}, 20000)
+  },
+  20000
+)
 
 it('refuses an assigned worker before stopping its writer', async () => {
   const snapshot = await busy()
@@ -199,23 +129,45 @@ it('leaves a prior restart pause alone and refuses a stale input watermark', asy
   expect(rig.host.agentRunning(id)).toBe(true)
 })
 
-it.each(['kill', 'lost'])('leaves cards held without a successor on %s evidence', async (kind) => {
-  const snapshot = await busy()
-  if (kind === 'kill') {
-    rig.closeSession.mockRejectedValueOnce(
-      new AgentSessionAcquisitionRootExitObservedError('sent', 'kill-delivered')
-    )
-  } else {
-    rig.closeSession.mockImplementationOnce(async (_, observe) => {
-      observe?.({ outcomeLost: true })
-      return true
+it.each(['kill', 'lost', 'late', 'read'])(
+  'leaves cards held without a successor on %s evidence',
+  async (kind) => {
+    const snapshot = await busy()
+    const input = await snapshot()
+    if (kind === 'kill') {
+      rig.closeSession.mockRejectedValueOnce(
+        new AgentSessionAcquisitionRootExitObservedError('sent', 'kill-delivered')
+      )
+    } else if (kind === 'read') {
+      const reads = rig.journal().reads
+      const generation = reads.generation.bind(reads)
+      vi.spyOn(reads, 'generation').mockImplementation(async (request) => {
+        if (!rig.host.agentRunning(id) && request?.itemIds?.includes(input.turn!.itemId)) {
+          throw new Error('failed read')
+        }
+        return generation(request)
+      })
+    } else if (kind === 'late') {
+      rig.closeSession.mockRejectedValueOnce(new Error('timeout'))
+    } else {
+      rig.closeSession.mockImplementationOnce(async (_, observe) => {
+        observe?.({ outcomeLost: true })
+        return true
+      })
+    }
+    expect(await rig.host.moveAccount(input)).toMatchObject({
+      outcome: 'interrupted-without-resume',
+      exitProven: kind === 'read'
     })
+    if (kind === 'late') {
+      const h = rig.host.collaboratorsForTests()
+      await h.serialize(id, () => h.lifetime.stopAgent(id, { cause: 'host-stop' }))
+    }
+    await rig.host.wakeQueuedMessages.andDeliver(id)
+    expect(rig.starts).toHaveBeenCalledTimes(1)
+    expect(await rig.queuePause()).toEqual({ reason: 'restarted' })
   }
-  expect(await rig.host.moveAccount(await snapshot())).toEqual({ outcome: 'refused' })
-  await rig.host.wakeQueuedMessages.andDeliver(id)
-  expect(rig.starts).toHaveBeenCalledTimes(1)
-  expect(await rig.queuePause()).toEqual({ reason: 'restarted' })
-})
+)
 
 it('keeps only the saved pause after a crash between stopping and admission', async () => {
   const snapshot = await busy()
@@ -233,13 +185,13 @@ it('keeps only the saved pause after a crash between stopping and admission', as
   const session = old.collaboratorsForTests().sessions.get(id)!
   const pending = old.moveAccount({ ...(await snapshot()), signal: cancel.signal })
   await entered.promise
-  expect(moving.has(session)).toBe(true)
+  expect(moving.has(session.journal)).toBe(true)
   old.stopDelivery()
   await rig.crashRestartHostFromDisk()
   cancel.abort()
   gate.resolve()
   await pending
-  expect(moving.has(session)).toBe(false)
+  expect(moving.has(session.journal)).toBe(false)
   expect(await rig.queuePause()).toEqual({ reason: 'restarted' })
   expect((await rig.drafts()).map((c) => c.messageId)).toEqual(cards.map((c) => c.messageId))
   expect(rig.starts).toHaveBeenCalledTimes(1)
@@ -251,9 +203,12 @@ it('rejects a late start after revocation without releasing waiting input', asyn
   const cancel = new AbortController()
   const pending = rig.host.moveAccount({ ...(await snapshot()), signal: cancel.signal })
   await eventually(() => expect(rig.starts).toHaveBeenCalledTimes(2))
+  await enqueue('mail')
   cancel.abort()
   release()
-  await pending
+  expect(await pending).toMatchObject({ outcome: 'interrupted-without-resume', exitProven: true })
+  await rig.host.wakeQueuedMessages.andDeliver(id)
+  expect(await rig.drafts()).toHaveLength(4)
   await eventually(() => expect(rig.host.startingSessionIds()).not.toContain(id))
   expect(rig.dispatch).toHaveBeenCalledTimes(1)
   expect(await rig.queuePause()).toEqual({ reason: 'restarted' })
@@ -278,9 +233,9 @@ it('lets Resume win before admission and never queues a synthetic card', async (
   expect(resumed).toBe(true)
   expect(await rig.journal().queuedMessages.get(input.operationId)).toBeNull()
   expect(await rig.journal().reads.submission(input.operationId)).toBeUndefined()
-  expect(moving.has(rig.host.collaboratorsForTests().sessions.get(id)!)).toBe(false)
+  expect(moving.has(rig.host.collaboratorsForTests().sessions.get(id)!.journal)).toBe(false)
 })
-it('keeps a persisted restart mark if the writer loses its reply', async () => {
+it('undoes its pause without stopping if the writer loses its reply', async () => {
   const snapshot = await busy()
   const journal = rig.journal()
   const mark = journal.markQueueReopen.bind(journal)
@@ -289,9 +244,10 @@ it('keeps a persisted restart mark if the writer loses its reply', async () => {
     throw new Error('reply lost')
   })
   const input = await snapshot()
-  expect(await rig.host.moveAccount(input)).toEqual({ outcome: 'interrupted-without-resume' })
-  expect(moving.has(rig.host.collaboratorsForTests().sessions.get(id)!)).toBe(false)
-  expect(await rig.queuePause()).toEqual({ reason: 'restarted' })
+  expect(await rig.host.moveAccount(input)).toEqual({ outcome: 'failed' })
+  expect(moving.has(rig.host.collaboratorsForTests().sessions.get(id)!.journal)).toBe(false)
+  expect(await rig.queuePause()).toBeNull()
+  expect(rig.host.agentRunning(id)).toBe(true)
   expect(await rig.drafts()).toHaveLength(3)
   expect(rig.starts).toHaveBeenCalledTimes(1)
 })
@@ -333,7 +289,10 @@ it('does not assume a skipped close ended a writer', async () => {
   const snapshot = await busy()
   const { lifetime } = rig.host.collaboratorsForTests()
   vi.spyOn(lifetime, 'stopAgent').mockResolvedValueOnce(undefined)
-  expect(await rig.host.moveAccount(await snapshot())).toEqual({ outcome: 'superseded' })
+  expect(await rig.host.moveAccount(await snapshot())).toEqual({
+    outcome: 'refused',
+    reason: 'exit-not-proven'
+  })
   expect(rig.host.agentRunning(id)).toBe(true)
   expect(rig.starts).toHaveBeenCalledTimes(1)
 })

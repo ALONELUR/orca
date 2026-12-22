@@ -1,7 +1,6 @@
+import { markStructuredQueueReopen } from '../delivery/structured-agent-session-queued-pause'
 import { isDeepStrictEqual as same } from 'node:util'
 import type { AgentSessionRecord } from '../../../../shared/agent-session/lifecycle/agent-session-record'
-import type { AgentJournalCursor } from '../../../../shared/agent-session/journal/agent-session-journal-identity'
-import { structuredAgentAccountRoute } from '../../../runtime/agent-session/launch/structured-agent-account-route'
 import { commitAccountMove } from '../../../runtime/agent-session/records/agent-session-account-move'
 
 import { structuredAgentSessionHostRestartResumeSurfaces } from '../recovery/structured-agent-session-restart-resume-wiring'
@@ -12,11 +11,7 @@ import {
 } from '../recovery/structured-agent-session-restart-continuation'
 import type { StructuredAgentSessionHostContextSource } from './structured-agent-session-host-contexts'
 import type { StructuredAgentSessionHost as Host } from './structured-agent-session-host'
-import {
-  type captureMoveQueue,
-  moveTurnState,
-  checkMoveWork
-} from './structured-agent-session-account-move-queue'
+import { moveTurnState, checkMoveWork } from './structured-agent-session-account-move-queue'
 import { moveExitProved, stopWriter } from './structured-agent-session-account-move-exit'
 import {
   type AccountMove,
@@ -27,8 +22,21 @@ import {
 } from './structured-agent-session-account-move-transition'
 
 const stale: Result = { outcome: 'superseded' }
-const refused: Result = { outcome: 'refused' }
-const interrupted: Result = { outcome: 'interrupted-without-resume' }
+const refused: Result = { outcome: 'refused', reason: 'exit-not-proven' }
+
+function authority(record?: AgentSessionRecord | null) {
+  return (
+    record && {
+      provider: record.provider,
+      location: record.location,
+      providerHandleChain: record.providerHandleChain,
+      launchedAccount: record.launchedAccount,
+      pendingAccountMove: record.pendingAccountMove,
+      lastRunPlacement: record.lastRunPlacement,
+      lease: { ...record.lease, lastRenewedAt: undefined, leaseDeadlineAt: undefined }
+    }
+  )
+}
 
 export async function moveAccount(
   host: Host,
@@ -40,17 +48,34 @@ export async function moveAccount(
   const { sessions, runtimeState: runtime, clientDelivery: client, deps, lifetime } = h
   const { store } = deps
   const read = () => store.getRecord(id)
+  const fence = () => store.getConversation(id)?.currentFence ?? null
   const session = sessions.get(id)
-  const key = session ?? record
+  const key = session?.journal ?? record
   const remaining = () => Math.max(0, Math.ceil(input.deadline - Date.now()))
-  const signal = AbortSignal.any([input.signal, lifetime.signal, AbortSignal.timeout(remaining())])
-  let owned = false
-  let cut = false
+  const cancel = new AbortController()
+  const timer = setTimeout(() => cancel.abort(), remaining())
+  const signal = AbortSignal.any([input.signal, lifetime.signal, cancel.signal])
+  let queued = false
+  const onSend = (waiting: boolean) => {
+    queued = waiting
+    if (!waiting) {
+      cancel.abort()
+    }
+  }
+  let stopped = false
+  let exitProven = false
+  const failure = (result: Result): Result =>
+    stopped
+      ? {
+          outcome: 'interrupted-without-resume',
+          exitProven,
+          reason: exitProven ? 'resume-failed' : 'exit-not-proven'
+        }
+      : result
   let released: AgentSessionRecord | undefined
-  let boundary: AgentJournalCursor | undefined
-  let queue: Awaited<ReturnType<typeof captureMoveQueue>> | undefined
+  let queue: Exclude<Awaited<ReturnType<typeof checkMoveWork>>, Result> | undefined
   const current = () =>
-    owned &&
+    moving.get(key) === onSend &&
     !signal.aborted &&
     remaining() > 0 &&
     input.current() &&
@@ -69,24 +94,11 @@ export async function moveAccount(
     !h.tasks.hasPendingAttach(id)
   const unchanged = () =>
     quiet() &&
-    same(read(), record) &&
-    same(input.cursor, session?.journal.cursor()) &&
+    same(authority(read()), authority(record)) &&
+    input.queue?.stop === session?.journal.stopMarks.revision() &&
     !session?.child?.close &&
     !session?.child?.outcomeLost
-  // The status publisher can refresh the ended turn preview after release.
-  const vacant = () =>
-    quiet() &&
-    !session?.child &&
-    same({ ...read(), lastTurn: null }, { ...released, lastTurn: null })
-  const release = () => {
-    if (owned) {
-      owned = false
-      moving.delete(key)
-      if (session && child) {
-        host.wakeQueuedMessages(id)
-      }
-    }
-  }
+  const vacant = () => quiet() && !session?.child && same(authority(read()), authority(released))
   const prepare = async (): Promise<Result | undefined> => {
     if (signal.aborted || moving.has(key)) {
       return stale
@@ -95,98 +107,95 @@ export async function moveAccount(
     if (refusal) {
       return refusal
     }
-    moving.add(key)
-    owned = true
-    signal.addEventListener('abort', release, { once: true })
-    if (!unchanged()) {
-      return stale
+    moving.set(key, onSend)
+    if (!quiet()) {
+      return { outcome: 'refused', reason: 'send-in-progress' }
     }
-    const attempt = { accountId }
     if (session) {
-      const { journal } = session
-      const inspected = await checkMoveWork(host, journal, input)
+      const inspected = await checkMoveWork(host, session.journal, input)
       if ('outcome' in inspected) {
         return inspected
       }
       queue = inspected
     }
-    if (!unchanged() || (child && !(await stopWriter(h, input, unchanged)))) {
+    if (!unchanged()) {
       return stale
     }
-    released = store.requireWritableRecord(id)
-    if (turn && session && queue) {
-      const state = await moveTurnState(session.journal, turn, record.lease.runtimeFence)
-      if (state !== 'success') {
-        if (state !== 'interrupted') {
+    if (child) {
+      const priorFence = record.lease.runtimeFence
+      try {
+        if (!(await queue?.hold(priorFence))) {
+          return stale
+        }
+        if (!(await stopWriter(h, input, () => (stopped = unchanged()))) || !stopped) {
           return refused
         }
-        cut = true
-        if (!(await queue.hold(released.lease.runtimeFence))) {
-          return interrupted
+      } finally {
+        if (!stopped) {
+          await queue?.release(priorFence, () => true)
         }
       }
     }
+    released = store.requireWritableRecord(id)
     if (
-      !vacant() ||
       session?.lastEndedChild?.outcomeLost ||
       !same(record.providerHandleChain, released.providerHandleChain) ||
       !same(record.launchedAccount, released.launchedAccount) ||
       !same(record.pendingAccountMove, released.pendingAccountMove) ||
-      !(await moveExitProved(released, remaining(), record)) ||
-      !vacant()
+      !(await moveExitProved(released, remaining(), record))
     ) {
       return refused
     }
-    if (
-      structuredAgentAccountRoute(released, { ...facts, live: false, attempt }).kind !== 'account'
-    ) {
+    exitProven = true
+    if (!vacant()) {
       return stale
     }
-    if (cut) {
-      boundary = session?.journal.cursor()
-      return
+    if (turn && session) {
+      const state = await moveTurnState(session.journal, turn, record.lease.runtimeFence)
+      if (state === 'interrupted') {
+        return
+      }
+      if (state !== 'success') {
+        return stale
+      }
     }
     if (session && ((await host.currentWork(id))?.working() || !(await queue?.unchanged()))) {
       return stale
     }
-    const saved = await commitAccountMove(store, released, attempt, () => {
+    const saved = await commitAccountMove(store, released, { accountId }, () => {
       if (!vacant()) {
         throw new RestartContinuationSupersededError()
       }
     })
-    return saved?.accountId === accountId && saved.launchFence === record.launchedAccount?.fence
-      ? { outcome: 'assigned' }
-      : refused
+    if (saved?.accountId !== accountId || saved.launchFence !== record.launchedAccount?.fence) {
+      return stale
+    }
+    await queue?.release(released.lease.runtimeFence, current)
+    return { outcome: 'assigned' }
   }
   try {
     const early = await host.serialize(id, prepare)
-    if (early) {
-      return early
-    }
-    if (!session || !released || !turn || !queue) {
-      return interrupted
+    if (early || !session || !released || !turn || !queue) {
+      return early?.outcome === 'assigned' ? early : failure(early ?? stale)
     }
     const { journal } = session
-    const fence = () => store.getConversation(id)?.currentFence ?? null
     const stop = journal.stopMarks.revision()
-    const sends = store.admittedSendCount(id)
     const targetAccount = {
       accountId,
       current: () =>
         current() &&
         journal.stopMarks.revision() === stop &&
-        store.admittedSendCount(id) <= sends + 1 &&
         read()?.providerHandleChain.at(-1)?.handle.nativeId ===
           record.providerHandleChain.at(-1)?.handle.nativeId
     }
-    const ready = () => vacant() && same(boundary, journal.cursor())
+    const ready = () => vacant() && journal.stopMarks.revision() === stop
     const surfaces = structuredAgentSessionHostRestartResumeSurfaces(host, client, h.now, signal)
     const held = queue
     const options = continuationDeps(
       { ...surfaces, sessions, logger: deps.logger, conversationFence: fence },
       async () =>
         ready() &&
-        (await held.unchanged()) &&
+        (await held.unchanged(true)) &&
         (await moveTurnState(journal, turn, record.lease.runtimeFence)) === 'interrupted' &&
         ready(),
       {
@@ -205,32 +214,50 @@ export async function moveAccount(
       }
     )
     options.liftRestartHold = async () => {}
-    const started = await startStructuredAgentSessionContinuation(options, id, {}, operationId)
+    const note = options.note
+    options.note = (sessionId, _, tone) =>
+      tone ? Promise.resolve() : note(sessionId, 'This chat was moved to another account.')
+    const started = await startStructuredAgentSessionContinuation(
+      options,
+      id,
+      { accountMove: true },
+      operationId
+    )
     const verdict =
       'done' in started
         ? started.done
         : ((await started.verdict(signal)) ?? (await started.settleUnanswered()))
-    if (!current()) {
-      return stale
-    }
-    if (verdict.outcome !== 'continued' || !verifiedSuccessor(targetAccount, session, read())) {
-      return interrupted
-    }
+    const verified = () => verifiedSuccessor(targetAccount, session, read())
     return await host.serialize(id, async (): Promise<Result> => {
-      if (!verifiedSuccessor(targetAccount, session, read())) {
-        return stale
+      if (verdict.outcome !== 'continued' || !verified()) {
+        return failure(stale)
       }
-      await held.release(fence()!, () => verifiedSuccessor(targetAccount, session, read()))
-      return { outcome: 'continued' } as const
+      await held.release(fence()!, verified)
+      queued = false
+      return { outcome: 'continued' }
     })
   } catch (error) {
-    return error instanceof RestartContinuationSupersededError
-      ? stale
-      : cut
-        ? interrupted
-        : { outcome: 'failed' }
+    return failure(
+      error instanceof RestartContinuationSupersededError ? stale : { outcome: 'failed' }
+    )
   } finally {
-    signal.removeEventListener('abort', release)
-    release()
+    clearTimeout(timer)
+    if (moving.get(key) === onSend) {
+      if (stopped && queued && session) {
+        try {
+          await markStructuredQueueReopen(id, session.journal, fence() ?? 0, deps.logger, 'restart')
+        } catch (error) {
+          deps.logger.warn('reading the queue fence failed', {
+            scope: 'account-move',
+            sessionId: id,
+            error
+          })
+        }
+      }
+      moving.delete(key)
+      if (session && child) {
+        host.wakeQueuedMessages(id)
+      }
+    }
   }
 }

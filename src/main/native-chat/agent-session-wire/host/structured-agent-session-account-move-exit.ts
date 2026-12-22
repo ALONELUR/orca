@@ -1,8 +1,9 @@
 import type { StructuredAgentSessionHostContextSource } from './structured-agent-session-host-contexts'
 import { sameProviderChild } from './structured-agent-session-provider-child'
-import { canStop, type AccountMove } from './structured-agent-session-account-move-transition'
+import type { AccountMove } from './structured-agent-session-account-move-transition'
 import { isDeepStrictEqual as same } from 'node:util'
 import {
+  agentSessionLeaseAdmitsWriter,
   agentSessionLeaseIsReleased,
   agentSessionLeasePossiblyWriting
 } from '../../../../shared/agent-session/lifecycle/leases/agent-session-lease-adjudication'
@@ -84,22 +85,21 @@ export async function stopWriter(
     !session ||
     !writer ||
     (!h.deps.adapter.disposeSession && !h.deps.adapter.closeSession) ||
-    !child ||
-    !canStop(record, child, writer) ||
+    !child?.generation ||
+    writer.phase !== 'ready' ||
+    !sameProviderChild(writer, child) ||
+    child.fence !== record.lease.runtimeFence ||
+    !agentSessionLeaseAdmitsWriter(record.lease) ||
     currentPlacement(record)?.fence !== child.fence
   ) {
     return false
   }
   const cause = turn ? 'host-stop' : 'evict'
-  let closed = false
   await h.lifetime.stopAgent(id, {
     cause,
     ...(!turn ? { resting: true } : {}),
-    onlyIf: () => {
-      closed = unchanged() && session.child === writer
-      return closed
-    }
+    onlyIf: () => session.child === writer && unchanged()
   })
   const end = session.lastEndedChild
-  return !!(closed && end?.rootGone && end.cause === cause && sameProviderChild(end, child))
+  return !!(end?.rootGone && end.cause === cause && sameProviderChild(end, child))
 }

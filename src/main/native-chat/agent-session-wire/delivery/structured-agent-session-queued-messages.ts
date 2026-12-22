@@ -105,7 +105,7 @@ export class StructuredAgentSessionQueuedMessageDrain {
 
   private async step(sessionId: string): Promise<void> {
     const session = this.deps.sessions.get(sessionId)
-    if (this.disposed || !session || moving.has(session)) {
+    if (this.disposed || !session || moving.has(session.journal)) {
       return
     }
     // Without its kept agent the chat looks idle, and a card claimed now would start a second turn.
