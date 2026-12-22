@@ -37,7 +37,7 @@ export type UsageLimitContinueSendCut = HostUsageLimitCut & {
 }
 /** `identity` names the journal's cut, not a reset a switch or room derived: a reading that comes
  *  and goes never clears an unconfirmed send. */
-export type UsageLimitTrackedAttempt = UsageLimitContinueAttempt & { at: number }
+export type UsageLimitTrackedAttempt = UsageLimitContinueAttempt & { at: number; targeted?: true }
 
 async function deferUnchangedCut(
   deps: UsageLimitContinueDeps,
@@ -73,7 +73,7 @@ export async function sendUsageLimitContinue(args: {
   const { deps, holds, cold, attempts, eligible, id, cut, onAccepted, onTerminalFailure } = args
   // Earlier sends take time; moved sources resolve again, once per new witness for every chat.
   if (!holds.bindingHolds(id, deps.host, holds.attributionBinding(id))) {
-    await holds.attribute(id, deps.host, cut, deps.now())
+    await holds.attribute(id, deps.host, cut, deps.now(), deps.moveTarget)
   }
   // Still moving: yield without spending an attempt; a later pass resolves on settled sources.
   const binding = holds.attributionBinding(id)
@@ -96,12 +96,7 @@ export async function sendUsageLimitContinue(args: {
     at
   }
   try {
-    const record =
-      deps.moveTarget && holds.isSwitchedMove(id, cut) ? deps.host.store.getRecord(id) : undefined
-    const choice =
-      record && (record.provider === 'claude' || record.provider === 'codex')
-        ? deps.moveTarget?.({ record, provider: record.provider, cut, binding })
-        : undefined
+    const { choice } = binding
     const targetAccount = choice?.kind === 'move' ? new UsageLimitTarget(choice.target) : undefined
     if (choice?.kind === 'wait' || (targetAccount && !targetAccount.current())) {
       throw new RestartContinuationSupersededError()
@@ -125,7 +120,7 @@ export async function sendUsageLimitContinue(args: {
           !eligible(id, current) ||
           (await holds.moveBlocked(id, current)) ||
           !holds.bindingHolds(id, deps.host, binding) ||
-          (targetAccount && (!holds.isSwitchedMove(id, current) || !targetAccount.current())) ||
+          (targetAccount && !targetAccount.current()) ||
           !holds.ready(id, current, deps.now())
         ) {
           throw new RestartContinuationSupersededError()
@@ -133,6 +128,10 @@ export async function sendUsageLimitContinue(args: {
       }
     })
     if (result.ok) {
+      // Only a proven stale refusal can reopen this cut after acceptance.
+      if (targetAccount) {
+        attempts.set(id, { ...attempt, targeted: true })
+      }
       onAccepted?.()
       void deps.resumeStoppedGoal?.(id, mutation.envelope.clientOperationId)
       return

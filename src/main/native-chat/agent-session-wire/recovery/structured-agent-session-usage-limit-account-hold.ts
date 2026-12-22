@@ -5,8 +5,7 @@ import {
 } from '../../../providers/accounts/automatic-switch-onward'
 import type { AccountQuotaDemand } from '../../../../shared/agent-accounts/next-account-in-order'
 import type { NativeChatUsageLimitCut } from '../../../../shared/native-chat/transcript/continuation/native-chat-usage-limit-cut'
-import type { StructuredAgentSessionHostDeps } from '../host/structured-agent-session-host-types'
-import type { AgentSessionRecordStore } from '../../../runtime/agent-session/records/agent-session-record-store'
+import * as targets from './structured-agent-session-usage-limit-target'
 import type { UsageLimitContinueDeps } from './structured-agent-session-usage-limit-continue-deps'
 import {
   agentSessionAccountHomePath,
@@ -49,15 +48,10 @@ import type {
   UsageLimitAccountVerdict
 } from './structured-agent-session-usage-limit-account-types'
 export type { UsageLimitAccountScope, UsageLimitAccountUsage, UsageLimitAccountVerdict }
-type AttributionHost = Pick<
-  StructuredAgentSessionHostDeps,
-  'launchAccountHome' | 'usageLimitAutoContinue'
-> & { store: Pick<AgentSessionRecordStore, 'getRecord'> }
-
 export class UsageLimitAccountHolds {
   private readonly holds = new Map<string, UsageLimitAccountHold>()
   private readonly scopes = new Map<string, UsageLimitAccountScope | undefined>()
-  private readonly bindings = new Map<string, UsageLimitAttributionBinding>()
+  private readonly bindings = new Map<string, ReturnType<typeof targets.attributionBinding>>()
   private readonly providers = new Map<string, string>()
   private readonly demands = new Map<string, AccountQuotaDemand>()
   private readonly movedSince = new Map<string, UsageLimitAccountMove>()
@@ -83,9 +77,10 @@ export class UsageLimitAccountHolds {
    *  that launch. */
   async attribute(
     id: string,
-    host: AttributionHost,
+    host: targets.AttributionHost,
     limited: Omit<HostUsageLimitCut, 'chain'> & SwitchReset,
-    now = Date.now()
+    now = Date.now(),
+    moveTarget?: UsageLimitContinueDeps['moveTarget']
   ): Promise<void> {
     const record = host.store.getRecord(id)
     const hit = usageLimitCutLaunch(
@@ -94,11 +89,7 @@ export class UsageLimitAccountHolds {
       limited.signedOut ? undefined : limited.launchAccount
     )
     const auto = host.usageLimitAutoContinue
-    const binding = {
-      witness: record ? auto?.accountWitness?.(record.provider) : undefined,
-      launchFence: record?.launchedAccount?.fence,
-      runtimeFence: record?.lease?.runtimeFence
-    }
+    const binding = targets.attributionBinding(record, auto)
     let scope: UsageLimitAccountScope | undefined
     let selected: string | undefined
     let movedTo: AgentSessionAccountHome | null = null
@@ -144,7 +135,17 @@ export class UsageLimitAccountHolds {
             : movedTo
         // The agent that hit the limit keeps its account while its work is open: no send replaces it.
         const failedFence = limited.signedOut?.fence ?? limited.fence
-        if (movedTo && (await this.cutAgentHasOpenWork(id, failedFence))) {
+        if (
+          movedTo &&
+          ((await this.cutAgentHasOpenWork(id, failedFence)) ||
+            targets.chooseUsageLimitTarget(
+              moveTarget,
+              record,
+              limited,
+              binding,
+              hit.route === 'system' ? null : hitAccountId
+            ))
+        ) {
           home = hit.home ?? home
           movedTo = null
           savedMove = null
@@ -197,7 +198,7 @@ export class UsageLimitAccountHolds {
     (await this.cutAgentHasOpenWork(id, cut.signedOut?.fence ?? cut.fence))
   private cutAgentHasOpenWork = async (id: string, fence: number | undefined) =>
     fence !== undefined && (await this.agentHasOpenWork?.(id, fence).catch(() => true)) === true
-  bindingHolds(id: string, host: AttributionHost, binding?: UsageLimitAttributionBinding) {
+  bindingHolds(id: string, host: targets.AttributionHost, binding?: UsageLimitAttributionBinding) {
     const holds = usageLimitAttributionBindingHolds(id, host, binding)
     if (!holds) {
       this.scopes.delete(id)

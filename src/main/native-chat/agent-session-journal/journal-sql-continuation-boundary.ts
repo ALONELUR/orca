@@ -1,5 +1,5 @@
 import { agentJournalSubmissionReturnedToCard } from '../../../shared/agent-session/requests/agent-session-queued-submission'
-import { readWholeAgentSessionFailureFact } from '../../../shared/agent-session/failures/agent-session-failure'
+import { refusedUsageLimitContinue } from '../../../shared/native-chat/transcript/continuation/native-chat-orca-stop-cut'
 import type { JournalSqlStatusContext } from './journal-sql-status-context'
 import { compareJournalStatusPositions, type JournalStatusItem } from './journal-status-items'
 import { JOURNAL_PREDICTION_DENIED_STATUS_SQL } from './database/journal-submission-window-indexes'
@@ -137,18 +137,9 @@ export function nonRequestUserSubmission(
   if (!send) {
     return false
   }
-  if (agentJournalSubmissionReturnedToCard(send) || send.answeredInTurn?.via === 'steer') {
-    return true
-  }
-  // Only a host continuation positively refused before delivery can leave the old cut open.
-  if (send.origin !== 'host' || send.dispatchState !== 'rejected' || !send.handoverRecorded) {
-    return false
-  }
-  const failure = readWholeAgentSessionFailureFact(send.rejection)
   return (
-    failure?.kind === 'accountSwitchInProgress' &&
-    failure.neverReachedAgent === true &&
-    failure.refusal?.code === 'agent_session_operation_invalid' &&
-    failure.refusal.details?.reason === 'continuationSuperseded'
+    agentJournalSubmissionReturnedToCard(send) ||
+    send.answeredInTurn?.via === 'steer' ||
+    refusedUsageLimitContinue(send)
   )
 }

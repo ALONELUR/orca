@@ -199,14 +199,16 @@ export async function runUsageLimitContinueSweep(args: {
       if (!deps.accountSwitch?.wasSwitched(id, read)) {
         automatic?.collect(id, read)
       }
-      await holds.attribute(id, deps.host, read, deps.now())
+      await holds.attribute(id, deps.host, read, deps.now(), deps.moveTarget)
       if (deps.accountSwitch?.isSwitchedPending(id, read) && !attributionCurrent(id)) {
         continue
       }
     }
     args.noteLimitedCut(id, read?.signedOut || read?.switchOnly ? null : read)
     const cut = read && holds.withSwitchReset(id, read)
-    if (!cut || attempts.get(id)?.identity !== attemptIdentity(cut)) {
+    // A pending targeted send temporarily hides its cut until the journal settles it.
+    const prior = attempts.get(id)
+    if (cut ? prior?.identity !== attemptIdentity(cut) : !prior?.targeted) {
       attempts.delete(id)
     }
     const attempt = attempts.get(id)

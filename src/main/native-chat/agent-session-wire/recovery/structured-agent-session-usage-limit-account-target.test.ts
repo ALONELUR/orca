@@ -62,7 +62,6 @@ it('targets the selected account only for a moved cut with a current witness', a
         })
       }
     } as unknown as UsageLimitContinueDeps['host']
-    await holds.attribute(id, host, raw, SWITCHED)
     const deps: UsageLimitContinueDeps = {
       host,
       sessions: new Map([[id, record]]),
@@ -104,6 +103,7 @@ it('targets the selected account only for a moved cut with a current witness', a
         }
       }
     }
+    await holds.attribute(id, host, raw, SWITCHED, deps.moveTarget)
     const cold = new UsageLimitColdCuts({
       ...deps,
       logger: host.logger,

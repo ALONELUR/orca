@@ -1,3 +1,4 @@
+import { latestNativeChatUsageLimitCut } from '../../../../shared/native-chat/transcript/continuation/native-chat-usage-limit-cut'
 import { join } from 'node:path'
 import { expect, it } from 'vitest'
 import { rig, setup } from './structured-agent-session-manual-account-move.test-fixture'
@@ -9,17 +10,18 @@ import { eventually } from './testing/structured-agent-session-queued-message-ri
 import { appendUsageLimitedTurn } from './testing/structured-agent-session-usage-limited-turn.test-fixture'
 import { reading } from '../recovery/structured-agent-session-usage-limit-account-hold.test-fixture'
 
-it.each([0, 4, 5, 6, 7])(
-  'continues once after the original reset or a changed target at check %i',
+it.each(['own', 'unchanged', 'unstable', 4, 5, 6, 7] as const)(
+  'honors the destination and the retry budget for %s',
   async (changeAt) => {
     let clock = NOW
     let selected = 'a'
     await setup({
       now: () => clock,
+      selected: () => selected,
       beforeAttach: (host, root) => {
-        host.deps.launchAccountHome = async (_, purpose) => ({
+        host.deps.launchAccountHome = async () => ({
           variable: 'CODEX_HOME',
-          path: join(root, !changeAt && purpose === 'identity' ? 'a' : selected)
+          path: join(root, selected)
         })
       },
       usageLimitAutoContinue: {
@@ -27,10 +29,10 @@ it.each([0, 4, 5, 6, 7])(
         isWorkspaceAsleep: () => false,
         subscribe: () => () => {},
         accountWitness: () => selected,
-        accountUsage: async () => ({
-          scope: selected,
+        accountUsage: async (_, home) => ({
+          scope: JSON.stringify(home),
           account: {
-            key: selected,
+            key: JSON.stringify(home),
             read: () => ({
               ...reading({ usedPercent: 5, resetsAt: NOW + 9000000 }),
               updatedAt: clock
@@ -43,24 +45,28 @@ it.each([0, 4, 5, 6, 7])(
     const { host, store } = rig
     await rig.settleAccepted(await rig.workingSend(), 'one')
     await store.setSessionTabVisibility(id, true)
-    const resetsAt = NOW + (changeAt ? 3600000 : 60000)
+    const resetsAt = NOW + 3600000
     await appendUsageLimitedTurn(rig.journal(), { fence: 1, resetsAt, at: NOW + 1 })
     selected = 'c'
-    if (!changeAt) {
-      clock = resetsAt
-    }
     let checks = 0
     host.usageLimitContinue['deps'].moveTarget = ({ record, cut, binding }) => {
       expect(record.sessionId).toBe(id)
       expect(cut.resetsAt).toBe(resetsAt)
-      if (!changeAt) {
-        return { kind: 'stay' }
+      if (changeAt === 'unchanged') {
+        return { kind: 'unchanged' }
       }
+      if (changeAt === 'own') {
+        return { kind: 'move', target: { accountId: 'a', current: () => true } }
+      }
+      let remaining = 5
       return {
         kind: 'move',
         target: {
           accountId: selected,
           current: () => {
+            if (changeAt === 'unstable') {
+              return remaining-- > 0
+            }
             if (++checks === changeAt) {
               selected = 'd'
             }
@@ -70,14 +76,52 @@ it.each([0, 4, 5, 6, 7])(
       }
     }
     const pass = async () => {
-      clock += 20000
+      clock += 60000
       await host.usageLimitContinue.tick()
+    }
+    if (changeAt === 'own') {
+      await pass()
+      await pass()
+      expect(rig.starts).toHaveBeenCalledTimes(1)
+      expect(rig.dispatch).toHaveBeenCalledTimes(1)
+      expect(await host.readUsageLimitContinue(id)).toMatchObject({ state: 'scheduled', resetsAt })
+      clock = resetsAt
+    }
+    if (changeAt === 'unstable') {
+      const starts: number[] = []
+      for (let passNumber = 1; passNumber <= 40; passNumber++) {
+        await pass()
+        await eventually(async () => {
+          expect(await host.readUsageLimitContinue(id)).toBeDefined()
+        })
+        if (rig.starts.mock.calls.length > starts.length + 1) {
+          starts.push(passNumber)
+          const history = await host.history({ sessionId: id, direction: 'tail' })
+          if (!history.ok) {
+            throw new Error('history refused')
+          }
+          const { page } = history
+          expect(latestNativeChatUsageLimitCut(page.items, page.submissions)).toMatchObject({
+            resetsAt
+          })
+          expect(await host.readUsageLimitContinue(id)).toMatchObject({
+            state: starts.length < 5 ? 'scheduled' : 'failed'
+          })
+        }
+      }
+      expect(starts).toHaveLength(5)
+      expect(starts.map((at) => at - starts[0])).toEqual([0, 1, 3, 7, 15])
+      expect(rig.dispatch).toHaveBeenCalledTimes(1)
+      expect(await host.readUsageLimitContinue(id)).toMatchObject({ state: 'failed' })
+      return
     }
     await eventually(async () => {
       await pass()
       expect(rig.dispatch).toHaveBeenCalledTimes(2)
     })
-    expect(store.requireWritableRecord(id).launchedAccount?.accountId).toBe(changeAt ? 'd' : 'a')
+    expect(store.requireWritableRecord(id).launchedAccount?.accountId).toBe(
+      changeAt === 'own' ? 'a' : changeAt === 'unchanged' ? 'c' : 'd'
+    )
     await rig.settleAccepted(rig.dispatch.mock.calls[1][0].clientMessageId, 'continued')
     await pass()
     await pass()

@@ -25,7 +25,7 @@ export async function setup(
   options: Pick<
     NonNullable<Parameters<typeof createQueuedMessageTestRig>[0]>,
     'now' | 'usageLimitAutoContinue' | 'beforeAttach'
-  > = {}
+  > & { selected?: () => string } = {}
 ) {
   let root = ''
   rig = await createQueuedMessageTestRig({
@@ -41,7 +41,7 @@ export async function setup(
       steeringMode: () => 'queue',
       acquire: async (request) => {
         const acquired = await adapter.acquire(request)
-        const accountId = request.targetAccount?.accountId ?? 'a'
+        const accountId = request.targetAccount?.accountId ?? options.selected?.() ?? 'a'
         const path = join(root, accountId)
         return {
           ...acquired,
