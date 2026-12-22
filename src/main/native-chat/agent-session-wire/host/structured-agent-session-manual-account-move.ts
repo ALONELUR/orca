@@ -273,6 +273,7 @@ export async function moveAccount(
         input,
         worker,
         result,
+        released,
         () =>
           cancel.signal.aborted ||
           input.signal.aborted ||

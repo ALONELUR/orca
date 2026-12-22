@@ -1,183 +1,96 @@
-import { join } from 'node:path'
-import { afterEach, expect, it, vi } from 'vitest'
-import { OrchestrationDb } from '../../db/orchestration-db'
+import { expect, it, vi } from 'vitest'
+import { worker } from './chat-worker-move.test-fixture'
 import { readWorkerPresence } from '../../db/worker-presence/worker-presence-store'
 import {
-  mintStructuredWorkerHandle,
-  mintStructuredWorkerPaneKey,
-  structuredWorkerIdentities,
-  structuredWorkerProcessIncarnation
-} from '../../terminal-authority/structured-sessions/structured-worker-identity'
-import {
-  ask,
-  busy,
   rig,
-  setup
+  busy
 } from '../../../../native-chat/agent-session-wire/host/structured-agent-session-manual-account-move.test-fixture'
 import {
   HOST_TEST_SESSION as id,
-  HOST_TEST_LOCATION,
   HOST_TEST_NOW,
   hostTestOperationId
 } from '../../../../native-chat/agent-session-wire/host/testing/structured-agent-session-host-test-data.test-fixture'
 import { eventually } from '../../../../native-chat/agent-session-wire/host/testing/structured-agent-session-queued-message-rig-provider.test-fixture'
 import { QUEUED_RIG_CALLER } from '../../../../native-chat/agent-session-wire/host/testing/structured-agent-session-queued-message-rig.test-fixture'
-import type {
-  AccountMove,
-  WorkerMove
-} from '../../../../native-chat/agent-session-wire/host/structured-agent-session-account-move-transition'
+import { OrchestrationDb } from '../../db/orchestration-db'
 import { ChatWorkerMoves } from './chat-worker-move'
-import { escalateChatWorkerError } from './chat-worker-error-escalation'
-import { reportChatWorkerExit, reportChatWorkerProviderDeath } from './chat-worker-provider-death'
-import { observeChatWorkerWorking } from './chat-worker-turn-stops'
+import { relayed } from '../../../../native-chat/agent-session-wire/host/testing/provider-relay-kept-run.test-fixture'
+import * as liveness from '../../../../provider-relay/provider-relay-run-liveness'
 
-const handle = mintStructuredWorkerHandle()
-let database: OrchestrationDb | undefined
-afterEach(() => {
-  structuredWorkerIdentities.forget(handle)
-  database?.close()
-})
-
-async function worker(resting = false, prompt = false, durable = false) {
-  const snapshot = resting ? await setup() : await busy(false)
-  if (prompt) {
-    await ask('question', (await snapshot()).turn!.itemId)
-  }
-  const input = await snapshot()
-  const db = new OrchestrationDb(durable ? join(rig.root, 'worker.db') : ':memory:')
-  database = db
-  const run = db.createRun({
-    objective: 'collect a report',
-    coordinatorHandle: 'term_coordinator',
-    coordinatorPaneKey: 'tab_coordinator:11111111-1111-4111-8111-111111111111'
-  })
-  const task = db.createTask({ spec: 'inspect a file', runId: run.id })
-  const { dispatch } = db.createStartingWorkerDispatch({
-    creator: { kind: 'system' },
-    maxDepth: 10,
-    taskId: task.id,
-    startOptions: {}
-  })
-  const identity = structuredWorkerIdentities.register({
-    handle,
-    sessionId: id,
-    agent: 'codex',
-    paneKey: mintStructuredWorkerPaneKey(id),
-    processIncarnation: structuredWorkerProcessIncarnation(id),
-    hostScope: { kind: 'local', hostId: 'local' },
-    worktreeId: HOST_TEST_LOCATION.workspaceId
-  })
-  db.prepareStartingWorkerAuthority({
-    dispatchId: dispatch.id,
-    handle,
-    paneKey: identity.paneKey,
-    processIncarnation: identity.processIncarnation,
-    hostScope: JSON.stringify(identity.hostScope),
-    worktreeId: identity.worktreeId,
-    terminalOwnership: 'created',
-    effects: [],
-    setupState: 'not_applicable'
-  })
-  db.markWorkerDispatchReady(dispatch.id)
-  const deps = { getDb: () => db, notify: vi.fn(), isWaitingForMail: () => false }
-  observeChatWorkerWorking(id, deps)
-  const moves = new ChatWorkerMoves()
-  const bot = vi.fn()
-  const escalations: Promise<void>[] = []
-  rig.host.deps.onRequestFailure = (failure) =>
-    moves.forward(
-      failure,
-      (request) => escalations.push(escalateChatWorkerError(request, deps)),
-      bot
-    )
-  rig.host.deps.onIdleProviderDeath = (death) => reportChatWorkerProviderDeath(death, deps)
-  let guard: WorkerMove | null
-  input.hasActiveWorkerDispatch = () => true
-  input.beginChatWorkerMove = (move: AccountMove) => {
-    guard = moves.begin(move, deps)
-    return guard
-  }
-  const mail = () => db.getUnreadRunMailbox(run.id, 20, ['escalation'])
-  const reassign = () =>
-    db.db
-      .prepare('UPDATE dispatch_contexts SET assignee_handle = ? WHERE id = ?')
-      .run(mintStructuredWorkerHandle(), dispatch.id)
-  return { input, db, dispatch, mail, bot, escalations, deps, reassign, guard: () => guard! }
-}
-
-it.each(['before admission', 'failed start'])(
-  'reports an interrupted worker once after %s',
-  async (fault) => {
-    const w = await worker()
-    if (fault === 'failed start') {
-      rig.failNextStart(new Error('could not start'))
-    } else {
-      vi.spyOn(rig.host, 'send').mockRejectedValueOnce(new Error('before admission'))
-    }
-    const result = await rig.host.moveAccount(w.input)
-    expect(result).toMatchObject({ outcome: 'interrupted-without-resume', exitProven: true })
-    await Promise.all(w.escalations)
-    expect(w.mail()).toHaveLength(1)
-    expect(w.mail()[0].body).toContain('could not resume after switching accounts')
-    w.guard().finish(result, 'lost')
-    expect(w.mail()).toHaveLength(1)
-    expect(readWorkerPresence(w.db, w.dispatch.id)).toMatchObject({
-      presence: 'gone',
-      fence: `${id}:1`
-    })
-    expect(w.db.getDispatchContextById(w.dispatch.id)?.status).toBe('dispatched')
-    if (fault === 'failed start') {
-      expect(w.bot).toHaveBeenCalledTimes(1)
-      expect(w.bot.mock.calls[0][0]).not.toHaveProperty('clientMessageId')
-    }
-  }
-)
-
-it.each(['success', 'late acceptance', 'refusal'])(
-  'keeps the dispatch through %s',
-  async (outcome) => {
-    const w = await worker()
-    const controller = new AbortController()
-    const pending = rig.host.moveAccount({ ...w.input, signal: controller.signal })
-    await eventually(() => expect(rig.dispatch).toHaveBeenCalledTimes(2))
-    if (outcome === 'refusal') {
-      await rig.settleRejected(w.input.operationId, 'rejected')
-      await pending
+for (const waiting of [false, true]) {
+  it.each(['before admission', 'failed start'])(
+    `reports an interrupted worker once after %s, queued=${waiting}`,
+    async (fault) => {
+      const w = await worker({ waiting })
+      if (fault === 'failed start') {
+        rig.failNextStart(new Error('could not start'))
+      } else {
+        vi.spyOn(rig.host, 'send').mockRejectedValueOnce(new Error('before admission'))
+      }
+      const result = await rig.host.moveAccount(w.input)
+      expect(result).toMatchObject({ outcome: 'interrupted-without-resume', exitProven: true })
       await Promise.all(w.escalations)
-      expect(w.bot).toHaveBeenCalledTimes(1)
       expect(w.mail()).toHaveLength(1)
-      expect(w.mail()[0].body).not.toContain('could not resume after switching accounts')
-      return
+      expect(w.mail()[0].body).toContain('could not resume after switching accounts')
+      w.guard().finish(result, 'lost')
+      expect(w.mail()).toHaveLength(1)
+      expect(readWorkerPresence(w.db, w.dispatch.id)).toMatchObject({
+        presence: 'gone',
+        fence: `${id}:1`
+      })
+      expect(w.db.getDispatchContextById(w.dispatch.id)?.status).toBe('dispatched')
+      if (fault === 'failed start') {
+        expect(w.bot).toHaveBeenCalledTimes(1)
+        expect(w.bot.mock.calls[0][0]).not.toHaveProperty('clientMessageId')
+      }
     }
-    if (outcome === 'late acceptance') {
-      controller.abort()
-      expect((await pending).outcome).toBe('interrupted-unconfirmed')
-      expect(w.mail()).toEqual([])
-    }
-    await rig.settleAccepted(w.input.operationId, 'continued')
-    if (outcome === 'success') {
-      expect((await pending).outcome).toBe('continued')
-    }
-    expect(w.mail()).toEqual([])
-    const child = rig.host.collaboratorsForTests().sessions.get(id)!.child!
-    await rig.host.handleAdapterEvent({
-      type: 'ended',
-      sessionId: id,
-      cause: 'unexpected-exit',
-      reason: 'provider exited',
-      fence: child.fence,
-      acquisitionGeneration: child.generation!,
-      observedAt: HOST_TEST_NOW
-    })
-    await Promise.all(w.escalations)
-    expect(w.mail()).toHaveLength(1)
-  }
-)
+  )
 
-it.each(['Stop', 'Cancel', 'reassignment', 'generation'])(
+  it.each(['success', 'late acceptance', 'refusal'])(
+    `keeps the dispatch through %s, queued=${waiting}`,
+    async (outcome) => {
+      const w = await worker({ waiting })
+      const controller = new AbortController()
+      const pending = rig.host.moveAccount({ ...w.input, signal: controller.signal })
+      await eventually(() => expect(rig.dispatch).toHaveBeenCalledTimes(2))
+      if (outcome === 'refusal') {
+        await rig.settleRejected(w.input.operationId, 'rejected')
+        await pending
+        await Promise.all(w.escalations)
+        expect(w.bot).toHaveBeenCalledTimes(1)
+        expect(w.mail()).toHaveLength(1)
+        expect(w.mail()[0].body).not.toContain('could not resume after switching accounts')
+        return
+      }
+      if (outcome === 'late acceptance') {
+        controller.abort()
+        expect((await pending).outcome).toBe('interrupted-unconfirmed')
+        expect(w.mail()).toEqual([])
+      }
+      await rig.settleAccepted(w.input.operationId, 'continued')
+      if (outcome === 'success') {
+        expect((await pending).outcome).toBe('continued')
+      }
+      expect(w.mail()).toEqual([])
+      const child = rig.host.collaboratorsForTests().sessions.get(id)!.child!
+      await rig.host.handleAdapterEvent({
+        type: 'ended',
+        sessionId: id,
+        cause: 'unexpected-exit',
+        reason: 'provider exited',
+        fence: child.fence,
+        acquisitionGeneration: child.generation!,
+        observedAt: HOST_TEST_NOW
+      })
+      await Promise.all(w.escalations)
+      expect(w.mail()).toHaveLength(1)
+    }
+  )
+}
+it.each(['Stop', 'Cancel', 'reassignment'])(
   'leaves work alone after %s while closing',
   async (change) => {
-    const w = await worker(false, change === 'Cancel')
+    const w = await worker({ prompt: change === 'Cancel' })
     const closing = Promise.withResolvers<void>()
     const finish = Promise.withResolvers<boolean>()
     rig.closeSession.mockImplementationOnce(() => {
@@ -200,9 +113,6 @@ it.each(['Stop', 'Cancel', 'reassignment', 'generation'])(
     if (change === 'reassignment') {
       w.reassign()
     }
-    if (change === 'generation') {
-      observeChatWorkerWorking(id, w.deps)
-    }
     finish.resolve(true)
     if (stopped) {
       expect((await stopped).ok).toBe(true)
@@ -217,7 +127,7 @@ it.each(['Stop', 'Cancel', 'reassignment', 'generation'])(
 )
 
 it('keeps a resting worker quiet', async () => {
-  const w = await worker(true)
+  const w = await worker({ resting: true })
   expect((await rig.host.moveAccount(w.input)).outcome).toBe('assigned')
   expect(w.mail()).toEqual([])
 })
@@ -246,52 +156,100 @@ it('keeps a worker running if its coordinator stops the dispatch before the lane
   expect(w.mail()).toEqual([])
 })
 
-it('leaves an ambiguous host stop silent across a crash before Continue', async () => {
+it('reports the proven relay exit if the deadline expires during the proof', async () => {
   const w = await worker()
-  const old = rig.host
-  const send = old.send
-  const entered = Promise.withResolvers<void>()
-  const gate = Promise.withResolvers<void>()
-  vi.spyOn(old, 'send').mockImplementationOnce(async (...args) => {
-    entered.resolve()
-    await gate.promise
-    return send(...args)
+  const run = { ...relayed(1, 2), fence: 1, agent: w.input.record.lease.ownerProcess! }
+  const place = (record: typeof w.input.record) => ({ ...record, lastRunPlacement: run })
+  const { store } = rig
+  const get = store.getRecord.bind(store)
+  const requireRecord = store.requireWritableRecord.bind(store)
+  vi.spyOn(store, 'getRecord').mockImplementation((key) => {
+    const record = get(key)
+    return record ? place(record) : record
   })
-  const controller = new AbortController()
-  const pending = old.moveAccount({ ...w.input, signal: controller.signal })
-  await entered.promise
-  expect((await rig.journal().stopMarks.latest())?.event.reason).toBe('host-stop')
-  old.stopDelivery()
-  await rig.crashRestartHostFromDisk()
-  controller.abort()
-  gate.resolve()
-  await pending
-  expect(rig.starts).toHaveBeenCalledTimes(1)
-  expect(w.mail()).toEqual([])
-  expect(w.db.getDispatchContextById(w.dispatch.id)?.status).toBe('dispatched')
+  vi.spyOn(store, 'requireWritableRecord').mockImplementation((key) => place(requireRecord(key)))
+  w.input.record = place(w.input.record)
+  vi.spyOn(liveness, 'unroutedProviderRelayRunLiveness').mockImplementationOnce(async () => {
+    w.input.deadline = 0
+    return 'gone'
+  })
+  expect(await rig.host.moveAccount(w.input)).toMatchObject({
+    outcome: 'interrupted-without-resume',
+    exitProven: true
+  })
+  expect(w.mail()).toHaveLength(1)
 })
 
-it('does not mail a stored loss again after reopening the database', async () => {
-  const w = await worker(false, false, true)
+it('reports a stopped turn when the writer exit is unproven', async () => {
+  const w = await worker()
+  rig.closeSession.mockImplementationOnce(async (_, observe) => {
+    observe?.({ outcomeLost: true })
+    return true
+  })
+  expect(await rig.host.moveAccount(w.input)).toMatchObject({
+    outcome: 'interrupted-without-resume',
+    exitProven: false
+  })
+  expect(w.mail()[0]?.body).toContain('has not seen it continue')
+})
+
+it('relays a refused Continue once and keeps the paired assignment', async () => {
+  const w = await worker({ paired: true })
+  const pending = rig.host.moveAccount(w.input)
+  await eventually(() => expect(rig.dispatch).toHaveBeenCalledTimes(2))
+  await rig.settleRejected(w.input.operationId, 'rejected')
+  await pending
+  await Promise.all(w.escalations)
+  const ordinary = await rig.workingSend({
+    fence: rig.store.requireWritableRecord(id).lease.runtimeFence
+  })
+  await rig.settleRejected(ordinary, 'ordinary refusal')
+  await Promise.all(w.escalations)
+  expect(
+    w.db.listFederationRelay({ dispatchId: w.dispatch.id, direction: 'to_home', afterSequence: 0 })
+  ).toMatchObject([{ kind: 'escalation' }])
+  expect(w.db.getRemoteDispatchAttachment(w.dispatch.id)?.state).toBe('ready')
+})
+
+it('consumes only the cancelled Continue refusal during startup', async () => {
+  const w = await worker()
+  const release = rig.holdNextStart()
+  const pending = rig.host.moveAccount(w.input)
+  await eventually(() => expect(rig.starts).toHaveBeenCalledTimes(2))
+  const fields = { turnId: 'work' }
+  const stop = rig.host.cancel(QUEUED_RIG_CALLER, {
+    ...fields,
+    envelope: rig.envelope(fields, 'agentSession.cancel', hostTestOperationId())
+  })
+  release()
+  await Promise.all([pending, stop])
+  await eventually(() => expect(w.bot).toHaveBeenCalledTimes(1))
+  await Promise.all(w.escalations)
+  expect(w.mail()).toEqual([])
+  const ordinary = await rig.workingSend({
+    fence: rig.store.requireWritableRecord(id).lease.runtimeFence
+  })
+  await rig.settleRejected(ordinary, 'ordinary refusal')
+  await Promise.all(w.escalations)
+  expect(w.mail()).toHaveLength(1)
+})
+
+it('continues a plain chat if orchestration opens during startup', async () => {
+  const input = await (await busy(false))()
+  let db: OrchestrationDb | null = null
+  const moves = new ChatWorkerMoves()
+  input.beginChatWorkerMove = (m) =>
+    moves.begin(m, { getDb: () => db, notify: vi.fn(), isWaitingForMail: () => false })
+  const release = rig.holdNextStart()
+  const pending = rig.host.moveAccount(input)
+  await eventually(() => expect(rig.starts).toHaveBeenCalledTimes(2))
+  db = new OrchestrationDb(':memory:')
   try {
-    vi.spyOn(rig.host, 'send').mockRejectedValueOnce(new Error('before admission'))
-    await rig.host.moveAccount(w.input)
-    const mail = w.mail()
-    expect(mail).toHaveLength(1)
-    w.db.close()
-    const reopened = new OrchestrationDb(join(rig.root, 'worker.db'))
-    database = reopened
-    const dispatch = reopened.getDispatchContextById(w.dispatch.id)!
-    reportChatWorkerExit(
-      reopened,
-      { kind: 'local', dispatch },
-      handle,
-      { sessionId: id, fence: 1, reason: 'interrupted' },
-      { ...w.deps, getDb: () => reopened }
-    )
-    expect(reopened.getUnreadRunMailbox(dispatch.run_id, 20, ['escalation'])).toEqual(mail)
+    release()
+    await eventually(() => expect(rig.dispatch).toHaveBeenCalledTimes(2))
+    await rig.settleAccepted(input.operationId, 'continued')
+    expect((await pending).outcome).toBe('continued')
   } finally {
-    database?.close()
-    database = undefined
+    db.close()
   }
 })

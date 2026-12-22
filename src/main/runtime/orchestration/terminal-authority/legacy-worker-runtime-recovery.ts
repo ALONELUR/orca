@@ -182,11 +182,11 @@ export abstract class LegacyWorkerRuntimeRecovery extends RuntimeWorkspaceSessio
           ? {
               // With the setting off a cut waits for its person; only a dismissal tells a coordinator.
               cutByLastRun: automatic ? cutByLastRun : new Set(),
-              lineageRoot: (sessionId) =>
-                isOrcaSessionId(sessionId) ? canonicalOrcaSessionId(sessionId) : sessionId,
+              lineageRoot: (id) => (isOrcaSessionId(id) ? canonicalOrcaSessionId(id) : id),
               open: (sessionId) => host.revealSession(sessionId).catch(() => null),
               lastOutput: (sessionId) => host.readStatusSummary(sessionId)?.lastAssistantMessage,
               offeredCuts: () => host.restartResume.offeredCuts(),
+              stoppedTurn: host.restartResume.stoppedTurn,
               cutOf: (sessionId, offered) => host.restartResume.cutOf(sessionId, offered)
             }
           : null

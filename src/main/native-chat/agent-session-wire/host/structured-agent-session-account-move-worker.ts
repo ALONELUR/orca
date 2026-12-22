@@ -31,6 +31,7 @@ export async function finishWorkerMove(
   input: AccountMove,
   worker: WorkerMove,
   result: Result,
+  released: AgentSessionRecord | undefined,
   cancelled: () => boolean
 ) {
   const { record, turn, operationId } = input
@@ -42,7 +43,6 @@ export async function finishWorkerMove(
       !session ||
       !turn ||
       result.outcome !== 'interrupted-without-resume' ||
-      !result.exitProven ||
       cancelled()
     ) {
       return
@@ -60,11 +60,20 @@ export async function finishWorkerMove(
       if (submission && submission.dispatchState !== 'rejected') {
         return
       }
+      if (!result.exitProven) {
+        if (!cancelled()) {
+          worker.finish(result, 'interrupted')
+        }
+        return
+      }
       const latest = store.getRecord(id)
       const gone =
         latest &&
         !host.agentRunning(id) &&
-        (failedReservationGone(latest, record.lease.runtimeFence) ||
+        ((released &&
+          isDeepStrictEqual(latest.lease, released.lease) &&
+          isDeepStrictEqual(latest.lastRunPlacement, released.lastRunPlacement)) ||
+          failedReservationGone(latest, record.lease.runtimeFence) ||
           (await moveExitProved(latest, Math.max(0, input.deadline - Date.now()))))
       if (cancelled() || !isDeepStrictEqual(latest?.lease, store.getRecord(id)?.lease)) {
         return
@@ -82,6 +91,15 @@ export async function finishWorkerMove(
       error
     })
   } finally {
+    // Stop can release the move before startup rejects its exact, still pending Continue.
+    if (
+      worker.assigned &&
+      result.outcome === 'interrupted-without-resume' &&
+      session?.restartSelection?.messageId === operationId &&
+      cancelled()
+    ) {
+      session.cancelledWorkerContinue = operationId
+    }
     worker.finish(result, 'silent')
   }
 }

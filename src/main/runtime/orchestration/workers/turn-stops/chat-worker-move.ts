@@ -5,7 +5,7 @@ import type {
 } from '../../../../native-chat/agent-session-wire/host/structured-agent-session-account-move-transition'
 import type { StructuredAgentSessionRequestFailure } from '../../../../native-chat/agent-session-wire/observations/structured-agent-session-request-failures'
 import type { OrchestrationDb } from '../../db/orchestration-db'
-import { readWorkerPresence } from '../../db/worker-presence/worker-presence-store'
+import { reportInterruptedChatWorker } from './interrupted-chat-worker'
 import { chatWorkerDispatches } from './chat-worker-error-escalation'
 import { reportChatWorkerExit } from './chat-worker-provider-death'
 import { chatWorkerRemoteAttachment } from './worker-turn-failure-settlement'
@@ -53,7 +53,7 @@ function assignment(db: OrchestrationDb | null, sessionId: string) {
       from,
       assignee,
       kind: target.kind,
-      generation: readWorkerPresence(db, id)?.generation
+      state
     }
   }
 }
@@ -79,10 +79,11 @@ export class ChatWorkerMoves {
       this.pending.set(sessionId, pending)
     }
     const current = () => {
-      if (deps.getDb() !== db || db?.isClosed) {
+      const active = deps.getDb()
+      if ((db && active !== db) || active?.isClosed) {
         return false
       }
-      const latest = assignment(db, sessionId)
+      const latest = assignment(active, sessionId)
       return latest === null
         ? initial === null
         : !!latest && !!initial && isDeepStrictEqual(initial.key, latest.key)
@@ -116,6 +117,15 @@ export class ChatWorkerMoves {
             },
             deps
           )
+        } else if (input.turn && (status === 'interrupted' || initial.target.kind === 'remote')) {
+          reportInterruptedChatWorker(
+            db,
+            initial.target,
+            initial.key.from,
+            sessionId,
+            input.turn.turnId,
+            deps
+          )
         } else if (status === 'refused') {
           pending.refusal?.()
         }
@@ -128,12 +138,12 @@ export class ChatWorkerMoves {
     escalate: (failure: StructuredAgentSessionRequestFailure) => void,
     bot: (failure: StructuredAgentSessionRequestFailure) => void
   ) {
-    const { clientMessageId, ...failure } = request
+    const { clientMessageId, cancelledContinue, ...failure } = request
     const pending =
       clientMessageId && request.kind === 'refused-send' && this.pending.get(request.sessionId)
     if (pending && pending.operationId === clientMessageId) {
       pending.refusal ??= () => escalate(failure)
-    } else {
+    } else if (!cancelledContinue) {
       escalate(failure)
     }
     bot(failure)

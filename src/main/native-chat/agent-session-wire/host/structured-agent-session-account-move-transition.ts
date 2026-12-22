@@ -107,7 +107,7 @@ export type Result =
 export type WorkerMove = {
   assigned: boolean
   current: () => boolean
-  finish: (result: Result, status: 'lost' | 'refused' | 'silent') => void
+  finish: (result: Result, status: 'lost' | 'refused' | 'interrupted' | 'silent') => void
 }
 
 export type AccountMove = {

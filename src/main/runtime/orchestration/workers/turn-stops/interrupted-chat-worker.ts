@@ -1,0 +1,86 @@
+import type { OrchestrationDb } from '../../db/orchestration-db'
+import { readWorkerPresence } from '../../db/worker-presence/worker-presence-store'
+import { sessionIdFromStructuredWorkerIncarnation } from '../../terminal-authority/structured-sessions/structured-worker-incarnation'
+import { chatWorkerDispatches } from './chat-worker-error-escalation'
+import { observeWorker } from './worker-presence-report'
+import type { WorkerTurnStopDispatch, WorkerTurnStopReportDeps } from './worker-turn-stop-report'
+
+export function reportInterruptedChatWorker(
+  db: OrchestrationDb,
+  target: WorkerTurnStopDispatch,
+  from: string,
+  sessionId: string,
+  turnId: string,
+  deps: WorkerTurnStopReportDeps
+) {
+  const fence = `interrupted:${sessionId}:${turnId}`
+  observeWorker(
+    db,
+    target,
+    {
+      presence: 'at-rest',
+      fence,
+      legacyStopKey: fence,
+      rest: { from, reason: 'interrupted', lastOutput: undefined }
+    },
+    deps
+  )
+}
+
+export function reportSavedInterruption(
+  { db, reportDeps }: { db: OrchestrationDb; reportDeps: WorkerTurnStopReportDeps },
+  {
+    dispatchId,
+    root,
+    sessionId,
+    turnId,
+    seen,
+    remote
+  }: {
+    dispatchId: string
+    root: string
+    sessionId: string
+    turnId: string
+    seen: number | undefined
+    remote: boolean
+  }
+) {
+  const presence = readWorkerPresence(db, dispatchId)
+  if (
+    presence?.generation !== seen ||
+    presence?.presence === 'gone' ||
+    presence?.presence === 'resting'
+  ) {
+    return
+  }
+  if (remote) {
+    const attachment = db.getRemoteDispatchAttachment(dispatchId)
+    if (
+      attachment?.state === 'ready' &&
+      attachment.terminal_handle &&
+      sessionIdFromStructuredWorkerIncarnation(attachment.process_incarnation) === root
+    ) {
+      reportInterruptedChatWorker(
+        db,
+        { kind: 'remote', attachment },
+        attachment.terminal_handle,
+        sessionId,
+        turnId,
+        reportDeps
+      )
+    }
+    return
+  }
+  const worker = chatWorkerDispatches(root, db).find((entry) => entry.dispatch.id === dispatchId)
+  const state = db.getWorkerDispatch(dispatchId)?.state
+  if (worker && (state === undefined || state === 'ready')) {
+    reportInterruptedChatWorker(
+      db,
+      { kind: 'local', dispatch: worker.dispatch },
+      worker.from,
+      sessionId,
+      turnId,
+      reportDeps
+    )
+  }
+}
