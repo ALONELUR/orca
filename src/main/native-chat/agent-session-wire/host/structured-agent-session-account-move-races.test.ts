@@ -1,5 +1,5 @@
 import { expect, it, vi } from 'vitest'
-import { busy, rig } from './structured-agent-session-manual-account-move.test-fixture'
+import { ask, busy, rig } from './structured-agent-session-manual-account-move.test-fixture'
 import {
   HOST_TEST_SESSION as id,
   hostTestOperationId
@@ -7,27 +7,63 @@ import {
 import { QUEUED_RIG_CALLER } from './testing/structured-agent-session-queued-message-rig.test-fixture'
 import { eventually } from './testing/structured-agent-session-queued-message-rig-provider.test-fixture'
 
-it.each([undefined, 'work'])('Stop for %s wins while closing', async (turnId) => {
-  const input = await (await busy())()
-  const closing = Promise.withResolvers<void>()
-  const finish = Promise.withResolvers<boolean>()
-  rig.closeSession.mockImplementationOnce(() => {
-    closing.resolve()
-    return finish.promise
-  })
-  const move = rig.host.moveAccount(input)
-  await closing.promise
-  const fields = turnId ? { turnId } : {}
-  const stop = rig.host.cancel(QUEUED_RIG_CALLER, {
+function stop(
+  fields: { turnId?: string; prompt?: { itemId: string; expectedRevision: number } } = {}
+) {
+  return rig.host.cancel(QUEUED_RIG_CALLER, {
     ...fields,
-    envelope: rig.envelope(fields, 'agentSession.cancel', hostTestOperationId())
+    envelope: {
+      ...rig.envelope(fields, 'agentSession.cancel', hostTestOperationId()),
+      expectedRuntimeFence: rig.store.requireWritableRecord(id).lease.runtimeFence
+    }
   })
-  finish.resolve(true)
-  await stop
-  expect((await move).outcome).toBe('interrupted-without-resume')
+}
+
+it.each(['free', 'busy'])('Stop beats a queued move on a %s lane', async (lane) => {
+  const input = await (await busy())()
+  const gate = Promise.withResolvers<void>()
+  if (lane === 'busy') {
+    void rig.host.serialize(id, () => gate.promise)
+  }
+  const move = rig.host.moveAccount(input)
+  const cancelled = stop(lane === 'busy' ? { turnId: 'work' } : {})
+  gate.resolve()
+  expect(await move).toEqual({ outcome: 'superseded' })
+  expect(await cancelled).toMatchObject({ ok: true, value: { cancelled: true } })
   expect(rig.starts).toHaveBeenCalledTimes(1)
-  expect(await rig.queuePause()).toEqual({ reason: 'restarted' })
 })
+
+it.each(['question', 'approval', 'unnamed', 'named'] as const)(
+  'Cancel for %s wins while closing',
+  async (kind) => {
+    const snapshot = await busy()
+    if (kind === 'question' || kind === 'approval') {
+      await ask(kind, (await snapshot()).turn!.itemId)
+    }
+    const input = await snapshot()
+    const closing = Promise.withResolvers<void>()
+    const finish = Promise.withResolvers<boolean>()
+    rig.closeSession.mockImplementationOnce(() => {
+      closing.resolve()
+      return finish.promise
+    })
+    const move = rig.host.moveAccount(input)
+    await closing.promise
+    const itemId = input.turn!.promptIds[0]
+    const cancelled = stop(
+      itemId
+        ? { prompt: { itemId, expectedRevision: 1 } }
+        : kind === 'named'
+          ? { turnId: 'work' }
+          : {}
+    )
+    finish.resolve(true)
+    expect((await cancelled).ok).toBe(true)
+    expect((await move).outcome).toBe('interrupted-without-resume')
+    expect(rig.starts).toHaveBeenCalledTimes(1)
+    expect(await rig.queuePause()).toEqual({ reason: 'restarted' })
+  }
+)
 
 it.each(['deadline', 'revoked', 'selection', 'read', 'write'])(
   'keeps all cards together after %s',
@@ -70,4 +106,88 @@ it.each(['deadline', 'revoked', 'selection', 'read', 'write'])(
     )
   },
   15000
+)
+
+it('reports a Stop during start before handover as interrupted without resume', async () => {
+  const input = await (await busy())()
+  const release = rig.holdNextStart()
+  const move = rig.host.moveAccount(input)
+  await eventually(() => expect(rig.starts).toHaveBeenCalledTimes(2))
+  const cancelled = stop()
+  await cancelled
+  release()
+  expect(await move).toMatchObject({ outcome: 'interrupted-without-resume', exitProven: true })
+  expect(rig.dispatch).toHaveBeenCalledTimes(1)
+})
+
+it.each([
+  'generation',
+  'input-count',
+  'unsettled-submissions',
+  'list',
+  'pauses',
+  'personStopDecides'
+] as const)('distinguishes a pre-handover %s failure from an unanswered Continue', async (read) => {
+  const input = await (await busy())()
+  const host = rig.host
+  const journal = rig.journal()
+  const send = host.send
+  vi.spyOn(host, 'send').mockImplementationOnce((...args) => {
+    const error = new Error('read failed')
+    if (read === 'input-count' || read === 'unsettled-submissions') {
+      const queue = journal.queuedMessages
+      const list = queue.list.bind(queue)
+      vi.spyOn(queue, 'list').mockImplementationOnce(async () => {
+        const cards = await list()
+        const original = journal.reads.input.bind(journal.reads)
+        const inputs = vi.spyOn(journal.reads, 'input')
+        if (read === 'unsettled-submissions') {
+          inputs.mockImplementationOnce(original)
+        }
+        inputs.mockRejectedValueOnce(error)
+        return cards
+      })
+    } else if (read === 'generation') {
+      vi.spyOn(journal.reads, read).mockRejectedValueOnce(error)
+    } else if (read === 'personStopDecides') {
+      vi.spyOn(journal.stopMarks, read).mockRejectedValueOnce(error)
+    } else {
+      vi.spyOn(journal.queuedMessages, read).mockRejectedValueOnce(error)
+    }
+    return send(...args)
+  })
+  expect(await host.moveAccount(input)).toMatchObject({
+    outcome: 'interrupted-without-resume',
+    exitProven: true
+  })
+  expect(rig.dispatch).toHaveBeenCalledTimes(1)
+})
+
+it.each(['once', 'repeatedly'])(
+  'keeps mail behind personal cards when the second pause save fails %s',
+  async (fault) => {
+    const input = await (await busy())()
+    const journal = rig.journal()
+    const mark = journal.markQueueReopen.bind(journal)
+    let attempts = 0
+    vi.spyOn(journal, 'markQueueReopen').mockImplementation(async (...args) => {
+      attempts++
+      if (attempts === 2 || (attempts > 2 && fault === 'repeatedly')) {
+        throw new Error('save failed')
+      }
+      return mark(...args)
+    })
+    const move = rig.host.moveAccount(input)
+    await eventually(() => expect(rig.dispatch).toHaveBeenCalledTimes(2))
+    await move
+    await rig.settleAccepted(input.operationId, 'continued')
+    await rig.host.wakeQueuedMessages.andDeliver(id)
+    expect(rig.dispatch).toHaveBeenCalledTimes(2)
+    expect((await journal.queuedMessages.pauses())[0]?.messageIds).toEqual(
+      input.queue!.cards.map((c) => c.messageId)
+    )
+    if (fault === 'once') {
+      expect(journal.reopenFloor()).toBeNull()
+    }
+  }
 )

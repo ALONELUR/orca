@@ -101,14 +101,13 @@ export async function moveAccount(
     !session?.child?.outcomeLost
   const vacant = () => quiet() && !session?.child && same(authority(read()), authority(released))
   const prepare = async (): Promise<Result | undefined> => {
-    if (signal.aborted || moving.has(key)) {
+    if (signal.aborted) {
       return stale
     }
     const refusal = admitMove(input, deps, session)
     if (refusal) {
       return refusal
     }
-    moving.set(key, { send: onSend, cancel, turnId: turn?.turnId })
     if (!quiet()) {
       return { outcome: 'refused', reason: 'send-in-progress' }
     }
@@ -175,6 +174,10 @@ export async function moveAccount(
     return { outcome: 'assigned' }
   }
   try {
+    if (moving.has(key)) {
+      return stale
+    }
+    moving.set(key, { send: onSend, cancel, turn })
     const early = await host.serialize(id, prepare)
     if (early || !session || !released || !turn || !queue) {
       return early?.outcome === 'assigned' ? early : failure(early ?? stale)
@@ -230,9 +233,18 @@ export async function moveAccount(
         ? started.done
         : ((await started.verdict(signal)) ?? (await started.settleUnanswered()))
     if (verdict.outcome === 'unknown' || verdict.outcome === 'pending') {
-      return { outcome: 'interrupted-unconfirmed', exitProven: true, reason: 'resume-unconfirmed' }
-    }
-    if (verdict.outcome !== 'continued') {
+      const submission = await journal.reads.submission(operationId)
+      if (submission?.handedOverAt === undefined || submission.dispatchState === 'rejected') {
+        return failure(stale)
+      }
+      if (submission.dispatchState !== 'accepted') {
+        return {
+          outcome: 'interrupted-unconfirmed',
+          exitProven: true,
+          reason: 'resume-unconfirmed'
+        }
+      }
+    } else if (verdict.outcome !== 'continued') {
       return failure(stale)
     }
     const verified = () => verifiedSuccessor(targetAccount, session, read())
@@ -258,7 +270,7 @@ export async function moveAccount(
   } finally {
     clearTimeout(timer)
     if (moving.get(key)?.cancel === cancel) {
-      if (stopped && queued && session) {
+      if (stopped && session && (queued || session.journal.reopenFloor())) {
         try {
           await markStructuredQueueReopen(id, session.journal, fence() ?? 0, deps.logger, 'restart')
         } catch (error) {

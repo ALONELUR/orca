@@ -161,9 +161,7 @@ export function cancelStructuredAgentSessionTurn(
   }
   const plan = cancelPlan(params)
   const { prompt } = params
-  const stoppedPrePrompt = !prompt
-    ? abortProviderWaitForStop(context, caller, params.envelope, plan, params.turnId)
-    : null
+  const stoppedPrePrompt = abortProviderWaitForStop(context, caller, params, plan)
   // Only live-turn prompt Cancel reaches chat Stop; it shares the untargeted Stop path.
   const stopped = prompt
     ? { envelope: params.envelope }
@@ -187,15 +185,15 @@ export function cancelStructuredAgentSessionTurn(
 function abortProviderWaitForStop(
   context: StructuredAgentSessionMutationContext,
   caller: StructuredAgentSessionCaller,
-  envelope: AgentSessionMutationEnvelope,
-  plan: MutationPlan<AgentSessionCancelResult>,
-  turnId?: string
+  { envelope, turnId, prompt }: Parameters<typeof cancelStructuredAgentSessionTurn>[2],
+  plan: MutationPlan<AgentSessionCancelResult>
 ): { reached: boolean; handedOver: boolean } | null {
   const { store } = context.deps
   const journal = context.sessions.get(envelope.sessionId)?.journal
   const move = journal && moving.get(journal)
   if (
-    (turnId !== undefined && move?.turnId !== turnId) ||
+    (turnId !== undefined && move?.turn?.turnId !== turnId) ||
+    (prompt && move?.turn?.promptRevisions.get(prompt.itemId) !== prompt.expectedRevision) ||
     !agentSessionMutationAdmitsNow({
       store,
       callerKey: caller.callerKey,
@@ -207,6 +205,11 @@ function abortProviderWaitForStop(
     return null
   }
   move?.cancel.abort()
+  if (prompt) {
+    // The move can settle this exact card before Cancel gets the lane.
+    plan.conversationWrite = true
+    return null
+  }
   return turnId === undefined
     ? context.acquireAborts.abort(envelope.sessionId, 'stopped while starting')
     : null

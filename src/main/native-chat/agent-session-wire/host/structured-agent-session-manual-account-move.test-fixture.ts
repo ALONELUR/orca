@@ -1,4 +1,4 @@
-import { captureMoveQueue } from './structured-agent-session-account-move-queue'
+import { captureMoveQueue, movePrompts } from './structured-agent-session-account-move-queue'
 import { readAgentJournalTurn } from '../../../../shared/agent-session/lifecycle/records/agent-session-turn-record'
 import { expect, afterEach } from 'vitest'
 import { join } from 'node:path'
@@ -64,7 +64,7 @@ export async function setup() {
       turn: active
         ? {
             itemId: active.item.itemId,
-            promptIds: work!.actionablePromptIds(),
+            ...movePrompts(work!),
             turnId: active.turnId,
             userItemId: readAgentJournalTurn(active.item.body)!.userItemId!
           }

@@ -1,3 +1,4 @@
+import { ACCOUNT_MOVE_CONTINUATION } from '../../../../shared/agent-session/lifecycle/stopping/account-move-continuation'
 import { restartConnectorClaim } from './structured-agent-session-connector-claims'
 import { agentSessionMessagePayload } from '../../../../shared/agent-session/requests/structured-agent-session-send-mutation'
 import type { AgentJournalConnectorClaim } from '../../../../shared/agent-session/journal/agent-journal-bot-message-fields'
@@ -13,9 +14,7 @@ export function restartContinuationBody(
   claim?: AgentJournalConnectorClaim
 ): AgentJournalMessageItem {
   const text =
-    'accountMove' in marker
-      ? 'This chat moved to another account. The move caused any rejection logged then for a question or approval. The user did not decline it. Ask again if needed. Check your last action before repeating it, then carry on.'
-      : restartContinuationMessage(marker)
+    'accountMove' in marker ? ACCOUNT_MOVE_CONTINUATION : restartContinuationMessage(marker)
   return {
     kind: 'message',
     role: 'user',

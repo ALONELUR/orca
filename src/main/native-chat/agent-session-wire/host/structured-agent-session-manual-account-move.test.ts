@@ -72,7 +72,7 @@ it.each(['approval', 'question'] as const)(
     const sent = rig.dispatch.mock.calls[1][0]
     expect(sent.clientMessageId).toBe(input.operationId)
     expect(sent.body.blocks[0]).toMatchObject({
-      text: expect.stringMatching(/move caused.*question or approval.*user did not decline/i)
+      text: expect.stringMatching(/question or approval.*declined.*move did that, not the user/i)
     })
     expect((await rig.journal().reads.item(input.turn!.promptIds[0]))?.body).toMatchObject({
       kind,
