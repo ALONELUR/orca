@@ -1,9 +1,5 @@
-import type { StructuredAgentSessionHostContextSource } from './structured-agent-session-host-contexts'
-import { sameProviderChild } from './structured-agent-session-provider-child'
-import type { AccountMove } from './structured-agent-session-account-move-transition'
 import { isDeepStrictEqual as same } from 'node:util'
 import {
-  agentSessionLeaseAdmitsWriter,
   agentSessionLeaseIsReleased,
   agentSessionLeasePossiblyWriting
 } from '../../../../shared/agent-session/lifecycle/leases/agent-session-lease-adjudication'
@@ -70,36 +66,4 @@ export async function moveExitProved(record: AgentSessionRecord, waitMs: number,
       waitMs
     })) === 'gone'
   )
-}
-
-export async function stopWriter(
-  h: Pick<StructuredAgentSessionHostContextSource, 'sessions' | 'lifetime' | 'deps'>,
-  input: AccountMove,
-  unchanged: () => boolean
-) {
-  const { child, record, turn } = input
-  const id = record.sessionId
-  const session = h.sessions.get(id)
-  const writer = session?.child
-  if (
-    !session ||
-    !writer ||
-    (!h.deps.adapter.disposeSession && !h.deps.adapter.closeSession) ||
-    !child?.generation ||
-    writer.phase !== 'ready' ||
-    !sameProviderChild(writer, child) ||
-    child.fence !== record.lease.runtimeFence ||
-    !agentSessionLeaseAdmitsWriter(record.lease) ||
-    currentPlacement(record)?.fence !== child.fence
-  ) {
-    return false
-  }
-  const cause = turn ? 'host-stop' : 'evict'
-  await h.lifetime.stopAgent(id, {
-    cause,
-    ...(!turn ? { resting: true } : {}),
-    onlyIf: () => session.child === writer && unchanged()
-  })
-  const end = session.lastEndedChild
-  return !!(end?.rootGone && end.cause === cause && sameProviderChild(end, child))
 }

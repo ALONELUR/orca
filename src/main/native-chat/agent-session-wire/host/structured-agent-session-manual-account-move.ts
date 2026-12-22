@@ -12,9 +12,10 @@ import {
 import type { StructuredAgentSessionHostContextSource } from './structured-agent-session-host-contexts'
 import type { StructuredAgentSessionHost as Host } from './structured-agent-session-host'
 import { moveTurnState, checkMoveWork } from './structured-agent-session-account-move-queue'
-import { moveExitProved, stopWriter } from './structured-agent-session-account-move-exit'
+import { moveExitProved } from './structured-agent-session-account-move-exit'
 import {
   type AccountMove,
+  stopWriter,
   type Result,
   verifiedSuccessor,
   admitMove,

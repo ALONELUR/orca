@@ -1,3 +1,5 @@
+import type { StructuredAgentSessionHostContextSource } from './structured-agent-session-host-contexts'
+import { currentPlacement } from '../../../provider-relay/provider-relay-placed-records'
 import {
   launchedAgentSessionAccount,
   type AgentSessionLaunchAccountProof
@@ -130,4 +132,36 @@ export function admitMove(input: AccountMove, deps: Deps, session?: Session): Re
     return { outcome: 'superseded' }
   }
   return undefined
+}
+
+export async function stopWriter(
+  h: Pick<StructuredAgentSessionHostContextSource, 'sessions' | 'lifetime' | 'deps'>,
+  input: AccountMove,
+  unchanged: () => boolean
+) {
+  const { child, record, turn } = input
+  const id = record.sessionId
+  const session = h.sessions.get(id)
+  const writer = session?.child
+  if (
+    !session ||
+    !writer ||
+    (!h.deps.adapter.disposeSession && !h.deps.adapter.closeSession) ||
+    !child?.generation ||
+    writer.phase !== 'ready' ||
+    !sameProviderChild(writer, child) ||
+    child.fence !== record.lease.runtimeFence ||
+    !agentSessionLeaseAdmitsWriter(record.lease) ||
+    currentPlacement(record)?.fence !== child.fence
+  ) {
+    return false
+  }
+  const cause = turn ? 'host-stop' : 'evict'
+  await h.lifetime.stopAgent(id, {
+    cause,
+    ...(!turn ? { resting: true } : {}),
+    onlyIf: () => session.child === writer && unchanged()
+  })
+  const end = session.lastEndedChild
+  return !!(end?.rootGone && end.cause === cause && sameProviderChild(end, child))
 }
