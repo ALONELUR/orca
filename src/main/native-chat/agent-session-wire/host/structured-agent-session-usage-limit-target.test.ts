@@ -10,7 +10,7 @@ import { eventually } from './testing/structured-agent-session-queued-message-ri
 import { appendUsageLimitedTurn } from './testing/structured-agent-session-usage-limited-turn.test-fixture'
 import { reading } from '../recovery/structured-agent-session-usage-limit-account-hold.test-fixture'
 
-it.each(['own', 'unchanged', 'unstable', 4, 5, 6, 7] as const)(
+it.each(['unchanged', 'unstable', 4, 5, 6, 7] as const)(
   'honors the destination and the retry budget for %s',
   async (changeAt) => {
     let clock = NOW
@@ -29,10 +29,10 @@ it.each(['own', 'unchanged', 'unstable', 4, 5, 6, 7] as const)(
         isWorkspaceAsleep: () => false,
         subscribe: () => () => {},
         accountWitness: () => selected,
-        accountUsage: async (_, home) => ({
-          scope: JSON.stringify(home),
+        accountUsage: async () => ({
+          scope: selected,
           account: {
-            key: JSON.stringify(home),
+            key: selected,
             read: () => ({
               ...reading({ usedPercent: 5, resetsAt: NOW + 9000000 }),
               updatedAt: clock
@@ -55,9 +55,6 @@ it.each(['own', 'unchanged', 'unstable', 4, 5, 6, 7] as const)(
       if (changeAt === 'unchanged') {
         return { kind: 'unchanged' }
       }
-      if (changeAt === 'own') {
-        return { kind: 'move', target: { accountId: 'a', current: () => true } }
-      }
       let remaining = 5
       return {
         kind: 'move',
@@ -78,14 +75,6 @@ it.each(['own', 'unchanged', 'unstable', 4, 5, 6, 7] as const)(
     const pass = async () => {
       clock += 60000
       await host.usageLimitContinue.tick()
-    }
-    if (changeAt === 'own') {
-      await pass()
-      await pass()
-      expect(rig.starts).toHaveBeenCalledTimes(1)
-      expect(rig.dispatch).toHaveBeenCalledTimes(1)
-      expect(await host.readUsageLimitContinue(id)).toMatchObject({ state: 'scheduled', resetsAt })
-      clock = resetsAt
     }
     if (changeAt === 'unstable') {
       const starts: number[] = []
@@ -120,7 +109,7 @@ it.each(['own', 'unchanged', 'unstable', 4, 5, 6, 7] as const)(
       expect(rig.dispatch).toHaveBeenCalledTimes(2)
     })
     expect(store.requireWritableRecord(id).launchedAccount?.accountId).toBe(
-      changeAt === 'own' ? 'a' : changeAt === 'unchanged' ? 'c' : 'd'
+      changeAt === 'unchanged' ? 'c' : 'd'
     )
     await rig.settleAccepted(rig.dispatch.mock.calls[1][0].clientMessageId, 'continued')
     await pass()

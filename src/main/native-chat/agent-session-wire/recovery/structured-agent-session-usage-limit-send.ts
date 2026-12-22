@@ -73,7 +73,7 @@ export async function sendUsageLimitContinue(args: {
   const { deps, holds, cold, attempts, eligible, id, cut, onAccepted, onTerminalFailure } = args
   // Earlier sends take time; moved sources resolve again, once per new witness for every chat.
   if (!holds.bindingHolds(id, deps.host, holds.attributionBinding(id))) {
-    await holds.attribute(id, deps.host, cut, deps.now(), deps.moveTarget)
+    await holds.attribute(id, deps.host, cut, deps.now())
   }
   // Still moving: yield without spending an attempt; a later pass resolves on settled sources.
   const binding = holds.attributionBinding(id)
@@ -96,7 +96,12 @@ export async function sendUsageLimitContinue(args: {
     at
   }
   try {
-    const { choice } = binding
+    const record =
+      deps.moveTarget && holds.isSwitchedMove(id, cut) ? deps.host.store.getRecord(id) : undefined
+    const choice =
+      record && (record.provider === 'claude' || record.provider === 'codex')
+        ? deps.moveTarget?.({ record, provider: record.provider, cut, binding })
+        : undefined
     const targetAccount = choice?.kind === 'move' ? new UsageLimitTarget(choice.target) : undefined
     if (choice?.kind === 'wait' || (targetAccount && !targetAccount.current())) {
       throw new RestartContinuationSupersededError()
@@ -120,7 +125,7 @@ export async function sendUsageLimitContinue(args: {
           !eligible(id, current) ||
           (await holds.moveBlocked(id, current)) ||
           !holds.bindingHolds(id, deps.host, binding) ||
-          (targetAccount && !targetAccount.current()) ||
+          (targetAccount && (!holds.isSwitchedMove(id, current) || !targetAccount.current())) ||
           !holds.ready(id, current, deps.now())
         ) {
           throw new RestartContinuationSupersededError()

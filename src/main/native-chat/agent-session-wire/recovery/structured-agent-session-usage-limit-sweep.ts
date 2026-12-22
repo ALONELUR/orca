@@ -199,7 +199,7 @@ export async function runUsageLimitContinueSweep(args: {
       if (!deps.accountSwitch?.wasSwitched(id, read)) {
         automatic?.collect(id, read)
       }
-      await holds.attribute(id, deps.host, read, deps.now(), deps.moveTarget)
+      await holds.attribute(id, deps.host, read, deps.now())
       if (deps.accountSwitch?.isSwitchedPending(id, read) && !attributionCurrent(id)) {
         continue
       }
