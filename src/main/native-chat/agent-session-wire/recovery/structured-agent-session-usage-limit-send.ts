@@ -95,6 +95,16 @@ export async function sendUsageLimitContinue(args: {
     at
   }
   try {
+    const provider =
+      deps.moveTarget && holds.isSwitchedMove(id, cut)
+        ? deps.host.store.getRecord(id)?.provider
+        : undefined
+    const named = provider === 'claude' || provider === 'codex'
+    const selected = named ? deps.moveTarget?.(provider, binding) : undefined
+    const targetAccount = selected && { accountId: selected.accountId, current: selected.current }
+    if (named && !targetAccount?.current()) {
+      throw new RestartContinuationSupersededError()
+    }
     const mutation = await usageLimitContinueMutation({
       sessionId: id,
       cut: args.switched ? { ...cut, resetFromSwitch: true } : cut,
@@ -103,6 +113,7 @@ export async function sendUsageLimitContinue(args: {
     })
     const result = await deps.send({
       ...mutation,
+      ...(targetAccount ? { targetAccount } : {}),
       expectedContinuationLaunch: { runtimeFence, launchFence },
       beforeRun: async () => {
         const read = await cold.read(id)
@@ -113,6 +124,7 @@ export async function sendUsageLimitContinue(args: {
           !eligible(id, current) ||
           (await holds.moveBlocked(id, current)) ||
           !holds.bindingHolds(id, deps.host, binding) ||
+          (targetAccount && (!holds.isSwitchedMove(id, current) || !targetAccount.current())) ||
           !holds.ready(id, current, deps.now())
         ) {
           throw new RestartContinuationSupersededError()

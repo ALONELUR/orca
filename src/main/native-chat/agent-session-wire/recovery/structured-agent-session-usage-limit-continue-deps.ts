@@ -1,3 +1,5 @@
+import type { UsageLimitAttributionBinding } from './structured-agent-session-usage-limit-relaunch'
+import type { TargetAccount } from '../../../runtime/agent-session/launch/structured-agent-account-route'
 import type { StructuredAgentSessionHostDeps as HostDeps } from '../host/structured-agent-session-host-types'
 import type { AgentSessionRecordStore } from '../../../runtime/agent-session/records/agent-session-record-store'
 import type { sendStructuredAgentSessionTurn } from '../operations/structured-agent-session-host-mutations'
@@ -10,6 +12,10 @@ export type UsageLimitContinueDeps = UsageLimitCutReads & {
     id: string,
     options?: { signal?: AbortSignal }
   ) => Promise<MigratedUsageLimitCutRead>
+  moveTarget?: (
+    provider: 'claude' | 'codex',
+    binding: UsageLimitAttributionBinding
+  ) => TargetAccount | undefined
   host: Pick<
     HostDeps,
     'usageLimitAutoContinue' | 'logger' | 'launchAccountHome' | 'ephemeralSession'
