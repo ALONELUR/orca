@@ -11,6 +11,7 @@ export type StructuredAgentSessionRequestFailure = {
   agent: string
   kind: 'turn' | 'refused-send'
   id: string
+  clientMessageId?: string
   outcome: 'failure' | 'interruption'
   /** Ordered with this session's journal writes; the callback runs only while this turn is current. */
   turn?: {
@@ -253,6 +254,7 @@ export class StructuredAgentSessionRequestFailures {
       agent: journal.identity.agent,
       kind: request.kind,
       id: request.id,
+      ...(request.kind === 'refused-send' && clientMessageId ? { clientMessageId } : {}),
       outcome,
       turn,
       death,
