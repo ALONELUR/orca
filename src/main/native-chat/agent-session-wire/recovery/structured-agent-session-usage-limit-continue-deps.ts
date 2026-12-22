@@ -1,13 +1,15 @@
 import type { AgentSessionRecord } from '../../../../shared/agent-session/lifecycle/agent-session-record'
 import type { UsageLimitContinueSendCut } from './structured-agent-session-usage-limit-send'
-import type { SwitchReset } from './structured-agent-session-usage-limit-chain'
+import type {
+  MigratedUsageLimitCutRead,
+  SwitchReset
+} from './structured-agent-session-usage-limit-chain'
 import type { UsageLimitAttributionBinding } from './structured-agent-session-usage-limit-relaunch'
 import type { TargetAccount } from '../../../runtime/agent-session/launch/structured-agent-account-route'
 import type { StructuredAgentSessionHostDeps as HostDeps } from '../host/structured-agent-session-host-types'
 import type { AgentSessionRecordStore } from '../../../runtime/agent-session/records/agent-session-record-store'
 import type { sendStructuredAgentSessionTurn } from '../operations/structured-agent-session-host-mutations'
 import type { UsageLimitCutReads } from './structured-agent-session-usage-limit-cold-cuts'
-import type { MigratedUsageLimitCutRead } from './structured-agent-session-usage-limit-chain'
 
 export type UsageLimitContinueDeps = UsageLimitCutReads & {
   /** Read-only cold lookup that never promotes legacy conversions; used by background cleanup. */
