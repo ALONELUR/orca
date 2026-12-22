@@ -1,4 +1,3 @@
-import { ACCOUNT_MOVE_CONTINUATION } from '../../../../shared/agent-session/lifecycle/stopping/account-move-continuation'
 import { restartConnectorClaim } from './structured-agent-session-connector-claims'
 import { agentSessionMessagePayload } from '../../../../shared/agent-session/requests/structured-agent-session-send-mutation'
 import type { AgentJournalConnectorClaim } from '../../../../shared/agent-session/journal/agent-journal-bot-message-fields'
@@ -8,6 +7,9 @@ import { computeAgentSessionPayloadFingerprint } from '../../../../shared/agent-
 import { restartContinuationMessage } from '../../../../shared/agent-session/lifecycle/stopping/agent-session-restart-continuation'
 import type { AgentSessionResumeMarker } from '../../../../shared/agent-session/lifecycle/resume/agent-session-resume-marker'
 import type { AgentSessionMutationEnvelope } from '../../../../shared/agent-session/agent-session-wire'
+
+const ACCOUNT_MOVE_CONTINUATION =
+  'This chat moved to another account. If a question or approval you asked for shows as declined, the move did that, not the user, so ask again if you still need it. Check whether your last action completed before repeating it, then carry on with the interrupted work.'
 
 export function restartContinuationBody(
   marker: Pick<AgentSessionResumeMarker, 'activity'>,
