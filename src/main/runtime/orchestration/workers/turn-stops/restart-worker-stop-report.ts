@@ -215,11 +215,18 @@ export async function reportWorkerStopsAcrossRestart(
   }
   // Fenced before the offers are read: a continuation that starts during the read supersedes its cut.
   const seen = new Map(openDispatchIds(db).map((id) => [id, readWorkerPresence(db, id)] as const))
-  const paired = readyRemoteWorkers(db)
-  for (const { dispatchId, sessionId } of paired) {
-    if (sessionId) {
-      seen.set(dispatchId, readWorkerPresence(db, dispatchId))
+  // A failed read here must not cost this server's own workers their reports: it is thrown after them.
+  let paired: ReturnType<typeof readyRemoteWorkers> = []
+  let pairedFailure: { error: unknown } | undefined
+  try {
+    paired = readyRemoteWorkers(db)
+    for (const { dispatchId, sessionId } of paired) {
+      if (sessionId) {
+        seen.set(dispatchId, readWorkerPresence(db, dispatchId))
+      }
     }
+  } catch (error) {
+    pairedFailure = { error }
   }
   // Unread offers leave every chat to a person; terminals are decided all the same.
   const offered = chats
@@ -295,10 +302,10 @@ export async function reportWorkerStopsAcrossRestart(
     visitChats(dispatchId, sessionId, false)
   }
   // A paired server's worker has only its attachment here.
-  for (const { dispatchId, paneKey, sessionId } of paired) {
-    if (sessionId && chats?.stoppedTurn) {
-      visitChats(dispatchId, sessionId, true)
-    }
+  if (pairedFailure) {
+    throw pairedFailure.error
+  }
+  for (const { dispatchId, paneKey } of paired) {
     visit(dispatchId, () => deps.reportRestingPane(paneKey))
   }
   // No wait for mail outlives a restart, so none holds back a rest any more.
@@ -321,6 +328,12 @@ export async function reportWorkerStopsAcrossRestart(
         }
         deps.armUsageLimitStall?.(dispatchId)
       })
+    }
+  }
+  // Last in each Dispatch's order: a report already owed never waits for a permit.
+  for (const { dispatchId, sessionId } of paired) {
+    if (sessionId && chats?.stoppedTurn) {
+      visitChats(dispatchId, sessionId, true)
     }
   }
   await Promise.all(visits.values())
