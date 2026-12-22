@@ -8,7 +8,7 @@ import type {
   StructuredAgentSessionRestartCut,
   StructuredAgentSessionRestartResume
 } from '../../../../native-chat/agent-session-wire/recovery/structured-agent-session-restart-resume-contract'
-import { mapWithConcurrency } from '../../../../../shared/concurrency/map-with-concurrency'
+import { PrioritySemaphore } from '../../../../../shared/concurrency/priority-semaphore'
 import { reportSavedInterruption, readyRemoteWorkers } from './interrupted-chat-worker'
 import { chatWorkerDispatches } from './chat-worker-error-escalation'
 import type { WorkerTurnStopReportDeps } from './worker-turn-stop-report'
@@ -189,13 +189,23 @@ export async function reportWorkerStopsAcrossRestart(
   deps: RestartWorkerStopReportDeps
 ): Promise<void> {
   const { db, chats } = deps
-  const chatVisits = new Set<string>()
-  const visits = new Map<string, (() => Promise<void> | void)[]>()
-  const visit = (id: string, run: () => Promise<void> | void) => {
-    const tasks = visits.get(id) ?? []
-    tasks.push(run)
-    visits.set(id, tasks)
+  // Visits run side by side, and each Dispatch's own wait only on its visit: one pane's screen read
+  // must not hold back another worker's report.
+  const visits = new Map<string, Promise<void>>()
+  const visit = (dispatchId: string, run: () => Promise<void> | void): void => {
+    const previous = visits.get(dispatchId) ?? Promise.resolve()
+    visits.set(
+      dispatchId,
+      previous.then(run).catch((error: unknown) => {
+        console.warn(
+          '[orchestration] reporting a worker stopped across a restart failed',
+          dispatchId,
+          error
+        )
+      })
+    )
   }
+  const extraChatChecks = new PrioritySemaphore(4)
   // Armed first, each on its own, so no later read failing here strands a held worker's reminder.
   try {
     openDispatchIds(db).forEach((dispatchId) => deps.armUsageLimitStall?.(dispatchId))
@@ -238,18 +248,17 @@ export async function reportWorkerStopsAcrossRestart(
     ) {
       return
     }
-    chatVisits.add(id)
-    const check = (chat: string) =>
-      reportCutChat(deps, chats, id, chat, rootId, offered, before?.generation, remote)
-    if (cuts) {
-      for (const chat of cuts) {
-        visit(id, () => check(chat))
-      }
-    } else {
+    for (const cut of cuts ?? [undefined]) {
       visit(id, async () => {
-        const chat = await chats.releasedChat?.(rootId)
-        if (chat) {
-          await check(chat)
+        // Local cuts already visited at launch must never queue behind the extra journal checks.
+        const release = remote || cut === undefined ? await extraChatChecks.acquire(0) : undefined
+        try {
+          const chat = cut ?? (await chats.releasedChat?.(rootId))
+          if (chat) {
+            await reportCutChat(deps, chats, id, chat, rootId, offered, before?.generation, remote)
+          }
+        } finally {
+          release?.()
         }
       })
     }
@@ -314,20 +323,5 @@ export async function reportWorkerStopsAcrossRestart(
       })
     }
   }
-  // Each Dispatch runs in order. Pane reads stay independent of the shared journal writer.
-  const run = async (id: string) => {
-    for (const task of visits.get(id) ?? []) {
-      try {
-        await task()
-      } catch (error) {
-        console.warn(
-          '[orchestration] reporting a worker stopped across a restart failed',
-          id,
-          error
-        )
-      }
-    }
-  }
-  const others = [...visits.keys()].filter((id) => !chatVisits.has(id))
-  await Promise.all([mapWithConcurrency([...chatVisits], 4, run), ...others.map(run)])
+  await Promise.all(visits.values())
 }
