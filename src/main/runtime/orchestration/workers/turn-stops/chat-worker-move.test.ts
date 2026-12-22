@@ -1,3 +1,5 @@
+import { join } from 'node:path'
+import { reportChatWorkerExit } from './chat-worker-provider-death'
 import { expect, it, vi } from 'vitest'
 import { worker } from './chat-worker-move.test-fixture'
 import { readWorkerPresence } from '../../db/worker-presence/worker-presence-store'
@@ -7,11 +9,9 @@ import {
 } from '../../../../native-chat/agent-session-wire/host/structured-agent-session-manual-account-move.test-fixture'
 import {
   HOST_TEST_SESSION as id,
-  HOST_TEST_NOW,
-  hostTestOperationId
+  HOST_TEST_NOW
 } from '../../../../native-chat/agent-session-wire/host/testing/structured-agent-session-host-test-data.test-fixture'
 import { eventually } from '../../../../native-chat/agent-session-wire/host/testing/structured-agent-session-queued-message-rig-provider.test-fixture'
-import { QUEUED_RIG_CALLER } from '../../../../native-chat/agent-session-wire/host/testing/structured-agent-session-queued-message-rig.test-fixture'
 import { OrchestrationDb } from '../../db/orchestration-db'
 import { ChatWorkerMoves } from './chat-worker-move'
 import { relayed } from '../../../../native-chat/agent-session-wire/host/testing/provider-relay-kept-run.test-fixture'
@@ -99,17 +99,7 @@ it.each(['Stop', 'Cancel', 'reassignment'])(
     })
     const pending = rig.host.moveAccount(w.input)
     await closing.promise
-    const fields =
-      change === 'Cancel'
-        ? { prompt: { itemId: w.input.turn!.promptIds[0], expectedRevision: 1 } }
-        : { turnId: 'work' }
-    const stopped =
-      change === 'Stop' || change === 'Cancel'
-        ? rig.host.cancel(QUEUED_RIG_CALLER, {
-            ...fields,
-            envelope: rig.envelope(fields, 'agentSession.cancel', hostTestOperationId())
-          })
-        : undefined
+    const stopped = change === 'reassignment' ? undefined : w.cancel()
     if (change === 'reassignment') {
       w.reassign()
     }
@@ -205,9 +195,7 @@ it('relays a refused Continue once and keeps the paired assignment', async () =>
   })
   await rig.settleRejected(ordinary, 'ordinary refusal')
   await Promise.all(w.escalations)
-  expect(
-    w.db.listFederationRelay({ dispatchId: w.dispatch.id, direction: 'to_home', afterSequence: 0 })
-  ).toMatchObject([{ kind: 'escalation' }])
+  expect(w.relay()).toMatchObject([{ kind: 'escalation' }])
   expect(w.db.getRemoteDispatchAttachment(w.dispatch.id)?.state).toBe('ready')
 })
 
@@ -216,15 +204,13 @@ it.each([false, true])('relays the late refusal after a deadline, queued=%s', as
   const release = rig.holdNextStart()
   const pending = rig.host.moveAccount(w.input)
   await eventually(() => expect(rig.starts).toHaveBeenCalledTimes(2))
-  const relay = () =>
-    w.db.listFederationRelay({ dispatchId: w.dispatch.id, direction: 'to_home', afterSequence: 0 })
   try {
     expect((await pending).outcome).toBe('interrupted-without-resume')
-    expect(relay()).toEqual([])
+    expect(w.relay()).toEqual([])
   } finally {
     release()
   }
-  await eventually(() => expect(relay()).toMatchObject([{ kind: 'escalation' }]))
+  await eventually(() => expect(w.relay()).toMatchObject([{ kind: 'escalation' }]))
 })
 
 it('consumes only the cancelled Continue refusal during startup', async () => {
@@ -232,11 +218,7 @@ it('consumes only the cancelled Continue refusal during startup', async () => {
   const release = rig.holdNextStart()
   const pending = rig.host.moveAccount(w.input)
   await eventually(() => expect(rig.starts).toHaveBeenCalledTimes(2))
-  const fields = { turnId: 'work' }
-  const stop = rig.host.cancel(QUEUED_RIG_CALLER, {
-    ...fields,
-    envelope: rig.envelope(fields, 'agentSession.cancel', hostTestOperationId())
-  })
+  const stop = w.cancel()
   release()
   await Promise.all([pending, stop])
   await eventually(() => expect(w.bot).toHaveBeenCalledTimes(1))
@@ -267,5 +249,28 @@ it('continues a plain chat if orchestration opens during startup', async () => {
     expect((await pending).outcome).toBe('continued')
   } finally {
     db.close()
+  }
+})
+
+it('does not mail a stored loss again after reopening the database', async () => {
+  const w = await worker({ durable: true })
+  vi.spyOn(rig.host, 'send').mockRejectedValueOnce(new Error('before admission'))
+  await rig.host.moveAccount(w.input)
+  const mail = w.mail()
+  expect(mail).toHaveLength(1)
+  w.db.close()
+  const reopened = new OrchestrationDb(join(rig.root, 'worker.db'))
+  try {
+    const dispatch = reopened.getDispatchContextById(w.dispatch.id)!
+    reportChatWorkerExit(
+      reopened,
+      { kind: 'local', dispatch },
+      w.handle,
+      { sessionId: id, fence: 1, reason: 'interrupted' },
+      { ...w.deps, getDb: () => reopened }
+    )
+    expect(reopened.getUnreadRunMailbox(dispatch.run_id, 20, ['escalation'])).toEqual(mail)
+  } finally {
+    reopened.close()
   }
 })

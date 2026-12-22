@@ -16,12 +16,14 @@ import {
 } from '../../../../native-chat/agent-session-wire/host/structured-agent-session-manual-account-move.test-fixture'
 import {
   HOST_TEST_SESSION as id,
+  hostTestOperationId,
   HOST_TEST_LOCATION
 } from '../../../../native-chat/agent-session-wire/host/testing/structured-agent-session-host-test-data.test-fixture'
 import type {
   AccountMove,
   WorkerMove
 } from '../../../../native-chat/agent-session-wire/host/structured-agent-session-account-move-transition'
+import { QUEUED_RIG_CALLER } from '../../../../native-chat/agent-session-wire/host/testing/structured-agent-session-queued-message-rig.test-fixture'
 import { ChatWorkerMoves } from './chat-worker-move'
 import { escalateChatWorkerError } from './chat-worker-error-escalation'
 import { reportChatWorkerProviderDeath } from './chat-worker-provider-death'
@@ -133,6 +135,17 @@ export async function worker({
     guard = moves.begin(move, deps)
     return guard
   }
+  const cancel = () => {
+    const fields = prompt
+      ? { prompt: { itemId: input.turn!.promptIds[0], expectedRevision: 1 } }
+      : { turnId: 'work' }
+    return rig.host.cancel(QUEUED_RIG_CALLER, {
+      ...fields,
+      envelope: rig.envelope(fields, 'agentSession.cancel', hostTestOperationId())
+    })
+  }
+  const relay = () =>
+    db.listFederationRelay({ dispatchId: dispatch.id, direction: 'to_home', afterSequence: 0 })
   const mail = () => db.getUnreadRunMailbox(run.id, 20, ['escalation'])
   const reassign = () =>
     db.db
@@ -144,6 +157,8 @@ export async function worker({
     handle,
     db,
     dispatch,
+    cancel,
+    relay,
     mail,
     bot,
     escalations,
