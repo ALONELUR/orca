@@ -58,29 +58,19 @@ it('keeps one acquisition authority through a queued handoff and settles only it
     queuedMessageId: 'card'
   })
   settleRestartSelection(session, 'card')
-  const fields = (startedFor: string) =>
-    attachStartupAttemptFields({ startedFor }, session.restartSelection)
+  const fields = (
+    startedFor: string,
+    account?: Parameters<typeof attachStartupAttemptFields>[0]['targetAccount']
+  ) => attachStartupAttemptFields({ startedFor, targetAccount: account }, session.restartSelection)
   expect(fields('card')).toEqual({})
   expect(fields('submitted')).toEqual({ targetAccount })
   const explicit = { accountId: 'other', current: () => true }
-  expect(
-    attachStartupAttemptFields(
-      { startedFor: 'other', targetAccount: explicit },
-      session.restartSelection
-    )
-  ).toEqual({ targetAccount: explicit })
-  expect(() =>
-    attachStartupAttemptFields(
-      { startedFor: 'submitted', targetAccount: explicit },
-      session.restartSelection
-    )
-  ).toThrow()
+  expect(fields('other', explicit)).toEqual({ targetAccount: explicit })
+  expect(() => fields('submitted', explicit)).toThrow()
   settleRestartSelection(session, 'submitted')
   expect(fields('submitted')).toEqual({})
   const current = () => true
   session.restartSelection = { messageId: 'legacy', current }
   expect(fields('legacy')).toEqual({ restartAccountCurrent: current })
-  expect(() =>
-    attachStartupAttemptFields({ startedFor: 'legacy', targetAccount }, session.restartSelection)
-  ).toThrow()
+  expect(() => fields('legacy', targetAccount)).toThrow()
 })

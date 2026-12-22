@@ -88,6 +88,7 @@ export function verifiedSuccessor(
 export type Result =
   | { outcome: 'assigned' | 'continued' | 'superseded' | 'failed' }
   | { outcome: 'refused'; reason: string }
+  | { outcome: 'interrupted-unconfirmed'; exitProven: true; reason: 'resume-unconfirmed' }
   | { outcome: 'interrupted-without-resume'; exitProven: boolean; reason: string }
 export type AccountMove = {
   record: AgentSessionRecord
@@ -103,7 +104,10 @@ export type AccountMove = {
   hasActiveWorkerDispatch: (id: string) => boolean
 }
 
-export const moving = new WeakMap<object, (queued: boolean) => void>()
+export const moving = new WeakMap<
+  object,
+  { send: (queued: boolean) => void; cancel: AbortController; turnId?: string }
+>()
 export function admitMove(input: AccountMove, deps: Deps, session?: Session): Result | undefined {
   const { record, child, turn, facts, accountId, operationId } = input
   if (input.hasActiveWorkerDispatch(record.sessionId) || deps.hasOpenDispatch?.(record)) {

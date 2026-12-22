@@ -62,6 +62,7 @@ function moveQueue(journal: Journal, before: Snapshot) {
   const ids = before.cards
     .filter((c) => c.state === 'waiting' && c.holdReason === null)
     .map((c) => c.messageId)
+  let attempted = false
   let expected = before
   const unchanged = async (allowQueued = false) => {
     const now = await readQueue(journal)
@@ -76,11 +77,9 @@ function moveQueue(journal: Journal, before: Snapshot) {
       if (!ids.length) {
         return true
       }
-      try {
-        await journal.markQueueReopen(fence, 'restart')
-      } finally {
-        expected = await readQueue(journal)
-      }
+      attempted = true
+      await journal.markQueueReopen(fence, 'restart')
+      expected = await readQueue(journal)
       const [pause] = expected.pauses
       return (
         same({ ...expected, pauses: before.pauses, floor: before.floor }, before) &&
@@ -89,6 +88,18 @@ function moveQueue(journal: Journal, before: Snapshot) {
         pause.since?.epoch === before.epoch &&
         containsCards(pause.messageIds, ids)
       )
+    },
+    async rollback(fence: number) {
+      if (attempted && journal.cursor().epoch === before.epoch) {
+        await liftStructuredQueueRestartHold(journal, fence)
+      }
+    },
+    async afterAdmission(fence: number) {
+      // A late acceptance lifts mail up to the submission sequence. Keep the whole group beyond it.
+      if (attempted) {
+        await journal.markQueueReopen(fence, 'restart')
+        expected.pauses = await queue.pauses()
+      }
     },
     async release(fence: number, current: () => boolean) {
       if (expected === before || journal.cursor().epoch !== before.epoch) {

@@ -76,7 +76,7 @@ export async function moveAccount(
   let released: AgentSessionRecord | undefined
   let queue: Exclude<Awaited<ReturnType<typeof checkMoveWork>>, Result> | undefined
   const current = () =>
-    moving.get(key) === onSend &&
+    moving.get(key)?.cancel === cancel &&
     !signal.aborted &&
     remaining() > 0 &&
     input.current() &&
@@ -108,7 +108,7 @@ export async function moveAccount(
     if (refusal) {
       return refusal
     }
-    moving.set(key, onSend)
+    moving.set(key, { send: onSend, cancel, turnId: turn?.turnId })
     if (!quiet()) {
       return { outcome: 'refused', reason: 'send-in-progress' }
     }
@@ -133,7 +133,7 @@ export async function moveAccount(
         }
       } finally {
         if (!stopped) {
-          await queue?.release(priorFence, () => true)
+          await queue?.rollback(priorFence)
         }
       }
     }
@@ -202,6 +202,7 @@ export async function moveAccount(
       {
         move: {
           targetAccount,
+          admitted: () => held.afterAdmission(fence()!),
           expectedContinuationLaunch: {
             runtimeFence: released.lease.runtimeFence,
             launchFence: record.launchedAccount?.fence
@@ -228,22 +229,35 @@ export async function moveAccount(
       'done' in started
         ? started.done
         : ((await started.verdict(signal)) ?? (await started.settleUnanswered()))
+    if (verdict.outcome === 'unknown' || verdict.outcome === 'pending') {
+      return { outcome: 'interrupted-unconfirmed', exitProven: true, reason: 'resume-unconfirmed' }
+    }
+    if (verdict.outcome !== 'continued') {
+      return failure(stale)
+    }
     const verified = () => verifiedSuccessor(targetAccount, session, read())
-    return await host.serialize(id, async (): Promise<Result> => {
-      if (verdict.outcome !== 'continued' || !verified()) {
-        return failure(stale)
-      }
-      await held.release(fence()!, verified)
-      queued = false
-      return { outcome: 'continued' }
-    })
+    try {
+      await host.serialize(id, async () => {
+        if (verified()) {
+          await held.release(fence()!, verified)
+          queued = false
+        }
+      })
+    } catch (error) {
+      deps.logger.warn('releasing waiting messages failed', {
+        scope: 'account-move',
+        sessionId: id,
+        error
+      })
+    }
+    return { outcome: 'continued' }
   } catch (error) {
     return failure(
       error instanceof RestartContinuationSupersededError ? stale : { outcome: 'failed' }
     )
   } finally {
     clearTimeout(timer)
-    if (moving.get(key) === onSend) {
+    if (moving.get(key)?.cancel === cancel) {
       if (stopped && queued && session) {
         try {
           await markStructuredQueueReopen(id, session.journal, fence() ?? 0, deps.logger, 'restart')

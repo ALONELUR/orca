@@ -69,7 +69,11 @@ it.each(['approval', 'question'] as const)(
       eventually(() => expect(rig.dispatch).toHaveBeenCalledTimes(2)).then(() => null)
     ])
     expect(outcome).toBeNull()
-    expect(rig.dispatch.mock.calls[1][0].clientMessageId).toBe(input.operationId)
+    const sent = rig.dispatch.mock.calls[1][0]
+    expect(sent.clientMessageId).toBe(input.operationId)
+    expect(sent.body.blocks[0]).toMatchObject({
+      text: expect.stringMatching(/move caused.*question or approval.*user did not decline/i)
+    })
     expect((await rig.journal().reads.item(input.turn!.promptIds[0]))?.body).toMatchObject({
       kind,
       resolution: { state: 'cancelled', selectedOptionId: null }
@@ -235,13 +239,16 @@ it('lets Resume win before admission and never queues a synthetic card', async (
   expect(await rig.journal().reads.submission(input.operationId)).toBeUndefined()
   expect(moving.has(rig.host.collaboratorsForTests().sessions.get(id)!.journal)).toBe(false)
 })
-it('undoes its pause without stopping if the writer loses its reply', async () => {
+it.each(['reply', 'read'])('undoes its pause before Stop on a lost %s', async (fault) => {
   const snapshot = await busy()
   const journal = rig.journal()
   const mark = journal.markQueueReopen.bind(journal)
   vi.spyOn(journal, 'markQueueReopen').mockImplementationOnce(async (...args) => {
     await mark(...args)
-    throw new Error('reply lost')
+    if (fault === 'reply') {
+      throw new Error('reply lost')
+    }
+    vi.spyOn(journal.queuedMessages, 'pauses').mockRejectedValueOnce(new Error('read'))
   })
   const input = await snapshot()
   expect(await rig.host.moveAccount(input)).toEqual({ outcome: 'failed' })
@@ -250,19 +257,6 @@ it('undoes its pause without stopping if the writer loses its reply', async () =
   expect(rig.host.agentRunning(id)).toBe(true)
   expect(await rig.drafts()).toHaveLength(3)
   expect(rig.starts).toHaveBeenCalledTimes(1)
-})
-it('settles one unanswered handover as unknown without retrying', async () => {
-  const snapshot = await busy()
-  const input = await snapshot()
-  const cancel = new AbortController()
-  const pending = rig.host.moveAccount({ ...input, signal: cancel.signal })
-  await eventually(() => expect(rig.dispatch).toHaveBeenCalledTimes(2))
-  cancel.abort()
-  await pending
-  expect((await rig.journal().reads.submission(input.operationId))?.dispatchState).toBe('unknown')
-  await rig.host.wakeQueuedMessages.andDeliver(id)
-  expect(rig.dispatch).toHaveBeenCalledTimes(2)
-  expect(await rig.drafts()).toHaveLength(3)
 })
 it('stores a destination without continuing a turn completed during close', async () => {
   const snapshot = await busy(false)

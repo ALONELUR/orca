@@ -1,6 +1,7 @@
 // Share mutation admission/planning/publication. Conversation writes need no child lease;
 // provider-only effects start their child before admission, sends start through delivery.
 
+import { moving } from '../host/structured-agent-session-account-move-transition'
 import { rememberNativeChatPrompt } from '../../../telemetry/native-chat-prompt-submissions'
 import type {
   AgentSessionCancelResult,
@@ -42,8 +43,7 @@ import { noteBackgroundStopRequested } from '../termination/background-stop-requ
 import { agentSessionMutationAdmitsNow } from './structured-agent-session-mutation-admits-now'
 import {
   admitStructuredAgentSessionCommandSend,
-  admitStructuredAgentSessionSend,
-  type StructuredSendHostParams
+  admitStructuredAgentSessionSend
 } from '../delivery/structured-agent-session-send-admission'
 import { cancelStructuredAgentSessionPrompt } from './structured-agent-session-prompt-cancel'
 import { mutateWithChatStop } from './structured-agent-session-chat-stop'
@@ -78,11 +78,8 @@ export function sendStructuredAgentSessionTurn(
     personsMessage?: true
 
     beforeRun?: () => void | Promise<void>
-    /** The journal has the message: called as soon as its admission commits. */
-    admitted?: () => void | Promise<void>
   } & HostAccountOptions &
-    Parameters<typeof sendTellingAdmitted>[2] &
-    StructuredSendHostParams,
+    Parameters<typeof sendTellingAdmitted>[2],
   arrival?: Parameters<typeof sendPreparation>[2]
 ): Promise<AgentSessionMutationResult<AgentSessionSendResult>> {
   const plan = sendPlan(params)
@@ -164,10 +161,9 @@ export function cancelStructuredAgentSessionTurn(
   }
   const plan = cancelPlan(params)
   const { prompt } = params
-  const stoppedPrePrompt =
-    !prompt && params.turnId === undefined
-      ? abortProviderWaitForStop(context, caller, params.envelope, plan)
-      : null
+  const stoppedPrePrompt = !prompt
+    ? abortProviderWaitForStop(context, caller, params.envelope, plan, params.turnId)
+    : null
   // Only live-turn prompt Cancel reaches chat Stop; it shares the untargeted Stop path.
   const stopped = prompt
     ? { envelope: params.envelope }
@@ -192,10 +188,14 @@ function abortProviderWaitForStop(
   context: StructuredAgentSessionMutationContext,
   caller: StructuredAgentSessionCaller,
   envelope: AgentSessionMutationEnvelope,
-  plan: MutationPlan<AgentSessionCancelResult>
+  plan: MutationPlan<AgentSessionCancelResult>,
+  turnId?: string
 ): { reached: boolean; handedOver: boolean } | null {
   const { store } = context.deps
+  const journal = context.sessions.get(envelope.sessionId)?.journal
+  const move = journal && moving.get(journal)
   if (
+    (turnId !== undefined && move?.turnId !== turnId) ||
     !agentSessionMutationAdmitsNow({
       store,
       callerKey: caller.callerKey,
@@ -206,7 +206,10 @@ function abortProviderWaitForStop(
   ) {
     return null
   }
-  return context.acquireAborts.abort(envelope.sessionId, 'stopped while starting')
+  move?.cancel.abort()
+  return turnId === undefined
+    ? context.acquireAborts.abort(envelope.sessionId, 'stopped while starting')
+    : null
 }
 
 export function respondToStructuredAgentSessionPrompt(

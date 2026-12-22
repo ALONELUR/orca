@@ -221,7 +221,7 @@ export type HostAccountOptions = StructuredSendHostParams & {
   restartAccount?: RestartAccountCheck
   targetAccount?: TargetAccount
   continuation?: true
-  usageLimitContinuationOfTurnItemId?: string
+  admitted?: () => void | Promise<void>
 }
 
 export async function finishHostSend(
@@ -229,7 +229,6 @@ export async function finishHostSend(
   ctx: { sessionId: string; journal: AgentSessionJournal },
   params: HostAccountOptions & {
     envelope: AgentSessionMutationEnvelope
-    admitted?: () => void | Promise<void>
   },
   send: () => Promise<TurnOutcome<AgentSessionSendResult>>
 ) {
@@ -243,7 +242,7 @@ export async function finishHostSend(
     const sent = await send()
     if (sent.ok) {
       if (!move) {
-        moving.get(ctx.journal)?.('queued' in sent.value)
+        moving.get(ctx.journal)?.send('queued' in sent.value)
       } else if ('queued' in sent.value) {
         throw new RestartContinuationSupersededError()
       }
@@ -275,8 +274,6 @@ export async function beforeSend(
   if (blocked) {
     return blocked
   }
-  const quota =
-    caller === 'trusted-local:usage-limit-continue' && params.usageLimitContinuationOfTurnItemId
   const restart =
     params.continuation && caller === STRUCTURED_AGENT_SESSION_RESTART_CONTINUATION_CALLER
   const target = params.targetAccount
@@ -291,7 +288,7 @@ export async function beforeSend(
       !params.expectedContinuationLaunch ||
       (record?.provider !== 'claude' && record?.provider !== 'codex') ||
       record.location.wslDistro !== null ||
-      !(restart || quota))
+      !restart)
   ) {
     throw new RestartContinuationSupersededError()
   }

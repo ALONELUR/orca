@@ -14,7 +14,7 @@ export function restartContinuationBody(
 ): AgentJournalMessageItem {
   const text =
     'accountMove' in marker
-      ? 'This chat moved to another account. Check whether your last action completed before repeating it, then carry on with the interrupted work. Ask again for any unanswered question or approval you still need.'
+      ? 'This chat moved to another account. The move caused any rejection logged then for a question or approval. The user did not decline it. Ask again if needed. Check your last action before repeating it, then carry on.'
       : restartContinuationMessage(marker)
   return {
     kind: 'message',

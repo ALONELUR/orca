@@ -46,21 +46,13 @@ it.each([100, 1000])(
       return controller.signal
     })
     try {
+      input.deadline = Date.now() + 123456
       for (let i = 0; i < count; i++) {
-        expect(
-          (await rig.host.moveAccount({ ...input, deadline: Date.now() + 123456 })).outcome
-        ).toBe('assigned')
+        expect((await rig.host.moveAccount(input)).outcome).toBe('assigned')
       }
       expect(outstanding()).toBe(0)
-      expect(
-        (
-          await rig.host.moveAccount({
-            ...input,
-            deadline: Date.now() + 123456,
-            hasActiveWorkerDispatch: () => true
-          })
-        ).outcome
-      ).toBe('refused')
+      input.hasActiveWorkerDispatch = () => true
+      expect((await rig.host.moveAccount(input)).outcome).toBe('refused')
       expect(outstanding()).toBe(0)
     } finally {
       scheduled.mockRestore()

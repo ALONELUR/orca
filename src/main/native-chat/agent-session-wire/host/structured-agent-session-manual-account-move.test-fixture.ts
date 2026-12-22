@@ -38,6 +38,7 @@ export async function setup() {
         const path = join(root, accountId)
         return {
           ...acquired,
+          checkNamed: async () => {},
           launchAccount: {
             kind: 'fresh',
             route: 'managed',
