@@ -1,3 +1,9 @@
+import type { TargetAccount } from '../../../runtime/agent-session/launch/structured-agent-account-route'
+import type { StructuredSendHostParams } from '../delivery/structured-agent-session-send-admission'
+import { bindTarget } from '../host/structured-agent-session-account-move-transition'
+import { withdrawMoveCard } from '../host/structured-agent-session-account-move-queue'
+import type { TurnOutcome } from './structured-agent-session-turns'
+import type { AgentSessionSendResult } from '../../../../shared/agent-session/agent-session-wire'
 import { forgetNativeChatPrompt } from '../../../telemetry/native-chat-prompt-submissions'
 import type { RestartAccountCheck } from '../providers/structured-agent-session-adapter'
 import { settleRestartSelection } from '../delivery/structured-agent-session-input-readiness'
@@ -211,22 +217,53 @@ export async function readStructuredAgentSessionFailureWordsContext(
     : words
 }
 
-/** The journal never took this send. */
-export function forgetUnadmittedSend(
-  context: Pick<StructuredAgentSessionMutationContext, 'sessions'>,
+export type HostAccountOptions = StructuredSendHostParams & {
+  restartAccount?: RestartAccountCheck
+  targetAccount?: TargetAccount
+  continuation?: true
+  usageLimitContinuationOfTurnItemId?: string
+}
+
+export async function finishHostSend(
+  context: StructuredAgentSessionMutationContext,
   ctx: { sessionId: string; journal: AgentSessionJournal },
-  id: string
-): void {
-  forgetNativeChatPrompt(ctx.journal, id)
-  settleRestartSelection(context.sessions.get(ctx.sessionId), id)
+  params: HostAccountOptions & {
+    envelope: AgentSessionMutationEnvelope
+    admitted?: () => void | Promise<void>
+  },
+  send: () => Promise<TurnOutcome<AgentSessionSendResult>>
+) {
+  const id = params.envelope.clientOperationId
+  const move = params.targetAccount && params.continuation
+  const forget = () => {
+    forgetNativeChatPrompt(ctx.journal, id)
+    settleRestartSelection(context.sessions.get(ctx.sessionId), id)
+  }
+  try {
+    const sent = await send()
+    if (sent.ok) {
+      if (move && 'queued' in sent.value) {
+        throw new RestartContinuationSupersededError()
+      }
+      await params.admitted?.()
+    } else {
+      forget()
+    }
+    return sent
+  } catch (error) {
+    const submission = await ctx.journal.reads.submission(id)
+    const queued = await ctx.journal.queuedMessages.get(id)
+    if (!submission && (!queued || (move && (await withdrawMoveCard(ctx.journal, id))))) {
+      forget()
+    }
+    throw error
+  }
 }
 
 export async function beforeSend(
   context: StructuredAgentSessionMutationContext,
   record: AgentSessionRecord | null,
-  params: {
-    continuation?: true
-    restartAccount?: RestartAccountCheck
+  params: HostAccountOptions & {
     envelope: AgentSessionMutationEnvelope
     beforeRun?: () => void | Promise<void>
   },
@@ -236,13 +273,27 @@ export async function beforeSend(
   if (blocked) {
     return blocked
   }
+  const quota =
+    caller === 'trusted-local:usage-limit-continue' && params.usageLimitContinuationOfTurnItemId
+  const restart =
+    params.continuation && caller === STRUCTURED_AGENT_SESSION_RESTART_CONTINUATION_CALLER
+  const target = params.targetAccount
   const session =
-    params.continuation &&
-    caller === STRUCTURED_AGENT_SESSION_RESTART_CONTINUATION_CALLER &&
-    record?.provider === 'antigravity'
+    record && (target || (restart && record.provider === 'antigravity'))
       ? context.sessions.get(record.sessionId)
       : undefined
-  const current = session && (params.restartAccount ?? captureRestartAccount())
+  if (
+    target &&
+    (!session ||
+      params.restartAccount ||
+      !params.expectedContinuationLaunch ||
+      (record?.provider !== 'claude' && record?.provider !== 'codex') ||
+      record.location.wslDistro !== null ||
+      !(restart || quota))
+  ) {
+    throw new RestartContinuationSupersededError()
+  }
+  const current = session && !target && (params.restartAccount ?? captureRestartAccount())
   if (session?.restartSelection) {
     const { messageId, cardId } = session.restartSelection
     const card = await session.journal.queuedMessages.get(cardId ?? messageId)
@@ -252,7 +303,15 @@ export async function beforeSend(
     }
   }
   await params.beforeRun?.()
-  if (session && current) {
+  if (session && target) {
+    if (!target.current() || context.sessions.get(params.envelope.sessionId) !== session) {
+      throw new RestartContinuationSupersededError()
+    }
+    session.restartSelection = {
+      messageId: params.envelope.clientOperationId,
+      targetAccount: bindTarget(session, target)
+    }
+  } else if (session && current) {
     session.restartSelection = { messageId: params.envelope.clientOperationId, current }
   }
   return null

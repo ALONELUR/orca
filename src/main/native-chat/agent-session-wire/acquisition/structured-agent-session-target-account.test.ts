@@ -1,3 +1,13 @@
+import {
+  bindTarget,
+  verifiedSuccessor
+} from '../host/structured-agent-session-account-move-transition'
+import {
+  followRestartSelection,
+  settleRestartSelection
+} from '../delivery/structured-agent-session-input-readiness'
+import type { StructuredAgentSessionHostSession } from '../host/structured-agent-session-host-types'
+import { attachStartupAttemptFields } from './structured-agent-session-attach-context'
 import { writeFile } from 'node:fs/promises'
 import { claudeStateFile } from '../../../claude-accounts/sign-in/claude-account-folder'
 import { createClaudeAccountRouting } from '../host/testing/structured-agent-session-claude-account-routing.test-fixture'
@@ -252,10 +262,18 @@ it('accepts a covered system proof only for the matching saved login and refuses
       })
     }
     const params = await stop()
-    const attach = () =>
-      host.attach(QUEUED_RIG_CALLER, params, { targetAccount: input.targetAccount })
+    const session = sessions.get(SESSION)!
+    let current = true
+    const targetAccount = bindTarget(session, { ...input.targetAccount, current: () => current })
+    const attach = () => host.attach(QUEUED_RIG_CALLER, params, { targetAccount })
     expect(await attach()).toMatchObject({ ok: true })
     expect(store.requireWritableRecord(SESSION).launchedAccount?.route).toBe('system')
+    await eventually(() =>
+      expect(verifiedSuccessor(targetAccount, session, store.getRecord(SESSION))).toBe(true)
+    )
+    current = false
+    expect(verifiedSuccessor(targetAccount, session, store.getRecord(SESSION))).toBe(false)
+    current = true
     expect(await attach()).toMatchObject({
       ok: false,
       refusal: { details: { reason: 'accountSwitchInProgress' } }
@@ -272,4 +290,42 @@ it('accepts a covered system proof only for the matching saved login and refuses
   } finally {
     await dispose()
   }
+})
+
+it('keeps one acquisition authority through a queued handoff and settles only its submission', () => {
+  const targetAccount = { accountId: null, current: () => true }
+  const session: Pick<StructuredAgentSessionHostSession, 'restartSelection'> = {
+    restartSelection: { messageId: 'card', targetAccount }
+  }
+  followRestartSelection(session, {
+    origin: 'host',
+    clientMessageId: 'submitted',
+    queuedMessageId: 'card'
+  })
+  settleRestartSelection(session, 'card')
+  const fields = (startedFor: string) =>
+    attachStartupAttemptFields({ startedFor }, session.restartSelection)
+  expect(fields('card')).toEqual({})
+  expect(fields('submitted')).toEqual({ targetAccount })
+  const explicit = { accountId: 'other', current: () => true }
+  expect(
+    attachStartupAttemptFields(
+      { startedFor: 'other', targetAccount: explicit },
+      session.restartSelection
+    )
+  ).toEqual({ targetAccount: explicit })
+  expect(() =>
+    attachStartupAttemptFields(
+      { startedFor: 'submitted', targetAccount: explicit },
+      session.restartSelection
+    )
+  ).toThrow()
+  settleRestartSelection(session, 'submitted')
+  expect(fields('submitted')).toEqual({})
+  const current = () => true
+  session.restartSelection = { messageId: 'legacy', current }
+  expect(fields('legacy')).toEqual({ restartAccountCurrent: current })
+  expect(() =>
+    attachStartupAttemptFields({ startedFor: 'legacy', targetAccount }, session.restartSelection)
+  ).toThrow()
 })

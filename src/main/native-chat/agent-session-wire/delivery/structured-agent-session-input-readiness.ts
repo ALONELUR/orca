@@ -1,3 +1,4 @@
+import { verifiedSuccessor } from '../host/structured-agent-session-account-move-transition'
 import { replayAccountIdentityCurrent } from '../startup/structured-agent-session-replay-identity'
 import { sendReplayAccount } from '../startup/structured-agent-session-send-account'
 import { agentSessionAccountHomesEqual } from '../../../../shared/agent-session/lifecycle/accounts/agent-session-account-home'
@@ -173,10 +174,12 @@ export async function assertStructuredAgentSessionInputReady(input: {
   if (
     (replayAccount && !replayIdentityValid) ||
     (selection?.messageId === next.clientMessageId &&
-      !selection.current(
-        binding.accountTarget ?? binding.accountKey,
-        deps.record(sessionId)?.launchedAccount?.accountId === 'auth:gemini-api-key'
-      ))
+      !('targetAccount' in selection
+        ? verifiedSuccessor(selection.targetAccount, session, deps.record(sessionId))
+        : selection.current(
+            binding.accountTarget ?? binding.accountKey,
+            deps.record(sessionId)?.launchedAccount?.accountId === 'auth:gemini-api-key'
+          )))
   ) {
     throw new StructuredAgentSessionInputNotAdmitted({
       state: 'rejected',

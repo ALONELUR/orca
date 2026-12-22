@@ -1,3 +1,4 @@
+import { recordSuccessor } from '../host/structured-agent-session-account-move-transition'
 import { getClaudeProfileRouter } from '../../../claude-accounts/profiles/routing/claude-profile-installed-router'
 import { isStructuredAgentSessionStartupExpired } from '../startup/structured-agent-session-startup-attempt-contract'
 import {
@@ -191,6 +192,9 @@ export async function acquireOwner(
       launchAccount: acquired.launchAccount,
       now: input.now()
     })
+    if (target) {
+      recordSuccessor(target, proved, acquired.acquisitionGeneration, acquired.launchAccount, fence)
+    }
     if (record.lease.claimStatus !== 'live') {
       recordStructuredChatAgentStart(
         {
