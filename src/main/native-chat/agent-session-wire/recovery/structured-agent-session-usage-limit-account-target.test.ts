@@ -74,11 +74,14 @@ it('targets the selected account only for a moved cut with a current witness', a
       moveTarget:
         mode === 'legacy'
           ? undefined
-          : (_provider, binding) => {
+          : ({ binding }) => {
               if (mode === 'missing') {
-                return undefined
+                return { kind: 'wait' }
               }
-              return { accountId: 'c', current: () => current && binding.witness === witness }
+              return {
+                kind: 'move',
+                target: { accountId: 'c', current: () => current && binding.witness === witness }
+              }
             },
       send: async (params) => {
         if (mode === 'stale') {

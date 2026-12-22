@@ -9,7 +9,6 @@ import {
   orcaStopCauseOfRow,
   type NativeChatOrcaStopCut
 } from '../../../shared/native-chat/transcript/continuation/native-chat-orca-stop-cut'
-import { agentJournalSubmissionReturnedToCard } from '../../../shared/agent-session/requests/agent-session-queued-submission'
 import type { JournalSqlStatusContext } from './journal-sql-status-context'
 import type { AgentSessionUsageLimit } from '../../../shared/agent-session/failures/agent-session-usage-limit'
 import type { JournalStatusItem } from './journal-status-items'
@@ -20,6 +19,7 @@ import {
   type HostUsageLimitCut
 } from '../agent-session-wire/recovery/structured-agent-session-usage-limit-chain'
 import {
+  nonRequestUserSubmission,
   consumeJournalCutRow,
   hasPendingJournalSubmission,
   isJournalCutBudgetExhausted,
@@ -31,20 +31,7 @@ import {
 
 export { readJournalSqlTurnUsageLimit } from './journal-sql-usage-limit-lookup'
 
-/** A refused send returned to its card or a steer answered inside a turn is not a request boundary. */
-export function nonRequestUserSubmission(
-  state: JournalSqlStatusContext,
-  item: JournalStatusItem['item']
-): boolean {
-  if (item.body.kind !== 'message' || item.body.role !== 'user') {
-    return false
-  }
-  const send = state.inputForItem(item.itemId)
-  return (
-    send !== undefined &&
-    (agentJournalSubmissionReturnedToCard(send) || send.answeredInTurn?.via === 'steer')
-  )
-}
+export { nonRequestUserSubmission } from './journal-sql-continuation-boundary'
 
 /** Merge only the two request-boundary families; command exclusions use current point lookups. */
 export function latestRequestBoundary(

@@ -21,10 +21,17 @@ export let rig: QueuedMessageTestRig
 afterEach(async () => {
   await rig?.dispose()
 })
-export async function setup() {
+export async function setup(
+  options: Pick<
+    NonNullable<Parameters<typeof createQueuedMessageTestRig>[0]>,
+    'now' | 'usageLimitAutoContinue' | 'beforeAttach'
+  > = {}
+) {
   let root = ''
   rig = await createQueuedMessageTestRig({
-    beforeAttach: (_, dir) => {
+    ...options,
+    beforeAttach: (host, dir) => {
+      options.beforeAttach?.(host, dir)
       root = dir
     },
     restartable: true,

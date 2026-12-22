@@ -1,3 +1,4 @@
+import { UsageLimitTarget } from './structured-agent-session-usage-limit-target'
 import {
   cutRefForMovedCheck,
   followMove
@@ -95,14 +96,14 @@ export async function sendUsageLimitContinue(args: {
     at
   }
   try {
-    const provider =
-      deps.moveTarget && holds.isSwitchedMove(id, cut)
-        ? deps.host.store.getRecord(id)?.provider
+    const record =
+      deps.moveTarget && holds.isSwitchedMove(id, cut) ? deps.host.store.getRecord(id) : undefined
+    const choice =
+      record && (record.provider === 'claude' || record.provider === 'codex')
+        ? deps.moveTarget?.({ record, provider: record.provider, cut, binding })
         : undefined
-    const named = provider === 'claude' || provider === 'codex'
-    const selected = named ? deps.moveTarget?.(provider, binding) : undefined
-    const targetAccount = selected && { accountId: selected.accountId, current: selected.current }
-    if (named && !targetAccount?.current()) {
+    const targetAccount = choice?.kind === 'move' ? new UsageLimitTarget(choice.target) : undefined
+    if (choice?.kind === 'wait' || (targetAccount && !targetAccount.current())) {
       throw new RestartContinuationSupersededError()
     }
     const mutation = await usageLimitContinueMutation({

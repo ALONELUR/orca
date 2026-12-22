@@ -1,3 +1,4 @@
+import { staleUsageLimitRejection } from '../recovery/structured-agent-session-usage-limit-target'
 import { verifiedSuccessor } from '../host/structured-agent-session-account-move-transition'
 import { replayAccountIdentityCurrent } from '../startup/structured-agent-session-replay-identity'
 import { sendReplayAccount } from '../startup/structured-agent-session-send-account'
@@ -183,10 +184,11 @@ export async function assertStructuredAgentSessionInputReady(input: {
   ) {
     throw new StructuredAgentSessionInputNotAdmitted({
       state: 'rejected',
-      ...agentSessionFailureWords(
-        agentSessionFailureFact('accountSwitchInProgress', { neverReachedAgent: true }),
-        { surface: 'rejection' }
-      )
+      ...(staleUsageLimitRejection(selection, next.clientMessageId) ??
+        agentSessionFailureWords(
+          agentSessionFailureFact('accountSwitchInProgress', { neverReachedAgent: true }),
+          { surface: 'rejection' }
+        ))
     })
   }
   if (waits) {
