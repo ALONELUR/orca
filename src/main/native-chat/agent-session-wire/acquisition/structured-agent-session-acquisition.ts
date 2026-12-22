@@ -1,4 +1,5 @@
 import { recordSuccessor } from '../host/structured-agent-session-account-move-transition'
+import { checkClaudeTarget } from '../../../claude/structured/launch/claude-launch-account'
 import { getClaudeProfileRouter } from '../../../claude-accounts/profiles/routing/claude-profile-installed-router'
 import { isStructuredAgentSessionStartupExpired } from '../startup/structured-agent-session-startup-attempt-contract'
 import {
@@ -170,18 +171,18 @@ export async function acquireOwner(
       const proof = acquired.launchAccount
       const recipe = proof.kind === 'fresh' ? proof.accountAcquisition?.recipe : undefined
       if (
-        !target.current() ||
         proof.kind !== 'fresh' ||
         !recipe ||
         proof.route !== recipe.route ||
         !proof.accountHome ||
         !('path' in proof.accountHome) ||
-        proof.accountHome.path !== recipe.home ||
-        (recipe.route === 'managed'
-          ? recipe.accountId !== target.accountId
-          : target.accountId !== null &&
-            !getClaudeProfileRouter()?.coveredBySystemDefault(target.accountId))
+        proof.accountHome.path !== recipe.home
       ) {
+        throw new Error('agent_session_ownership_unknown')
+      }
+      try {
+        checkClaudeTarget(target, getClaudeProfileRouter(), recipe)
+      } catch {
         throw new Error('agent_session_ownership_unknown')
       }
     }
