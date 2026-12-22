@@ -3,7 +3,6 @@ import type { StructuredSendHostParams } from '../delivery/structured-agent-sess
 import { bindTarget, moving } from '../host/structured-agent-session-account-move-transition'
 import { withdrawMoveCard } from '../host/structured-agent-session-account-move-queue'
 import type { TurnOutcome } from './structured-agent-session-turns'
-import type { AgentSessionSendResult } from '../../../../shared/agent-session/agent-session-wire'
 import { forgetNativeChatPrompt } from '../../../telemetry/native-chat-prompt-submissions'
 import type { RestartAccountCheck } from '../providers/structured-agent-session-adapter'
 import { settleRestartSelection } from '../delivery/structured-agent-session-input-readiness'
@@ -15,7 +14,10 @@ import { agentJournalSubmissionKey } from '../../../../shared/agent-session/jour
 // Accept into conversations without provider ownership; delivery starts children after acceptance.
 
 import type { AgentSessionRecord } from '../../../../shared/agent-session/lifecycle/agent-session-record'
-import type { AgentSessionMutationEnvelope } from '../../../../shared/agent-session/agent-session-wire'
+import type {
+  AgentSessionMutationEnvelope,
+  AgentSessionSendResult
+} from '../../../../shared/agent-session/agent-session-wire'
 import type { AgentSessionWireRefusal } from '../../../../shared/agent-session/failures/agent-session-wire-refusals'
 import { TUI_AGENT_DISPLAY_NAMES } from '../../../../shared/agent-launch/catalog/tui-agent-display-names'
 import { isTuiAgent } from '../../../../shared/agent-launch/catalog/tui-agent-config'
@@ -28,7 +30,6 @@ import {
 import type { StructuredAgentSessionHostSession } from '../host/structured-agent-session-host-types'
 import type { ReadyOperationSelection } from './structured-agent-session-operation-child'
 import { operationDidNotRun } from './structured-agent-session-operation-did-not-run'
-import './structured-agent-session-mutation-admission'
 import { AGENT_SESSION_NOT_ATTACHED } from './structured-agent-session-mutation-refusals'
 import type { AgentSessionMutationSessionPreparation } from './structured-agent-session-mutation-admission'
 import { agentSessionOperationOutcomeUnknown } from './structured-agent-session-replay-outcome'
