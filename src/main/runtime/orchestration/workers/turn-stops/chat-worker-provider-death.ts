@@ -39,7 +39,7 @@ export function reportChatWorkerExit(
   db: OrchestrationDb,
   target: WorkerTurnStopDispatch,
   from: string,
-  death: StructuredAgentSessionIdleDeath,
+  death: StructuredAgentSessionIdleDeath & { moveTurn?: string },
   deps: WorkerTurnStopReportDeps,
   restartsOnMail = false
 ) {
@@ -49,7 +49,9 @@ export function reportChatWorkerExit(
     target,
     {
       presence: 'gone',
-      fence: `${death.sessionId}:${death.fence}`,
+      fence: death.moveTurn
+        ? `interrupted:${death.sessionId}:${death.moveTurn}`
+        : `${death.sessionId}:${death.fence}`,
       legacyStopKey: `exit:${death.sessionId}:${death.fence}`,
       keepUsageLimitDeadline: readUsageLimitStall(db, dispatchId) !== null,
       gone: {

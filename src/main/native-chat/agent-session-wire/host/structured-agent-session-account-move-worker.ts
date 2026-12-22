@@ -91,14 +91,16 @@ export async function finishWorkerMove(
       error
     })
   } finally {
-    // Stop can release the move before startup rejects its exact, still pending Continue.
+    // Startup may reject this Continue after Stop or a deadline has released the move.
     if (
       worker.assigned &&
       result.outcome === 'interrupted-without-resume' &&
-      session?.restartSelection?.messageId === operationId &&
-      cancelled()
+      session?.restartSelection?.messageId === operationId
     ) {
-      session.cancelledWorkerContinue = operationId
+      const refused = cancelled() ? () => {} : worker.lateRefusal
+      if (refused) {
+        session.workerContinue = { id: operationId, refused }
+      }
     }
     worker.finish(result, 'silent')
   }

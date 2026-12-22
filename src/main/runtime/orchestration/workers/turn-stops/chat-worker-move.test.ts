@@ -211,6 +211,22 @@ it('relays a refused Continue once and keeps the paired assignment', async () =>
   expect(w.db.getRemoteDispatchAttachment(w.dispatch.id)?.state).toBe('ready')
 })
 
+it.each([false, true])('relays the late refusal after a deadline, queued=%s', async (waiting) => {
+  const w = await worker({ paired: true, waiting })
+  const release = rig.holdNextStart()
+  const pending = rig.host.moveAccount(w.input)
+  await eventually(() => expect(rig.starts).toHaveBeenCalledTimes(2))
+  const relay = () =>
+    w.db.listFederationRelay({ dispatchId: w.dispatch.id, direction: 'to_home', afterSequence: 0 })
+  try {
+    expect((await pending).outcome).toBe('interrupted-without-resume')
+    expect(relay()).toEqual([])
+  } finally {
+    release()
+  }
+  await eventually(() => expect(relay()).toMatchObject([{ kind: 'escalation' }]))
+})
+
 it('consumes only the cancelled Continue refusal during startup', async () => {
   const w = await worker()
   const release = rig.holdNextStart()

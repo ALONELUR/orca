@@ -170,6 +170,13 @@ export function createStructuredAgentSessionRestartWitnesses(deps: {
         if (turn?.turnId !== stop.event.turnId || (turn.outcome ?? turn.state) !== 'interrupted') {
           return
         }
+        if (
+          (await journal.reads.pendingSubmissions()).some(
+            (send) => (send.submittedSequence ?? Infinity) > stop.sequence
+          )
+        ) {
+          return
+        }
         const accepted = await journal.reads.input({ kind: 'latest-accepted-handover' })
         return accepted.sequence <= stop.sequence &&
           (await journal.stopMarks.latest())?.sequence === stop.sequence

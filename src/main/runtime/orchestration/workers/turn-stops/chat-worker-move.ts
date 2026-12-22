@@ -64,7 +64,7 @@ export class ChatWorkerMoves {
   private readonly pending = new Map<string, Pending>()
 
   begin(input: AccountMove, deps: WorkerTurnStopReportDeps): WorkerMove | null {
-    const { record, operationId } = input
+    const { record, operationId, turn } = input
     const {
       sessionId,
       lease: { runtimeFence: fence }
@@ -75,7 +75,7 @@ export class ChatWorkerMoves {
       return null
     }
     const pending: Pending = { operationId }
-    if (initial && input.turn) {
+    if (initial && turn) {
       this.pending.set(sessionId, pending)
     }
     const current = () => {
@@ -88,8 +88,21 @@ export class ChatWorkerMoves {
         ? initial === null
         : !!latest && !!initial && isDeepStrictEqual(initial.key, latest.key)
     }
+    const interrupted = () => {
+      if (db && initial && turn && current()) {
+        reportInterruptedChatWorker(
+          db,
+          initial.target,
+          initial.key.from,
+          sessionId,
+          turn.turnId,
+          deps
+        )
+      }
+    }
     return {
       assigned: !!initial,
+      lateRefusal: initial?.target.kind === 'remote' ? interrupted : undefined,
       current,
       finish: (result, status) => {
         if (this.pending.get(sessionId) !== pending) {
@@ -100,9 +113,18 @@ export class ChatWorkerMoves {
           !initial ||
           !db ||
           result.outcome !== 'interrupted-without-resume' ||
-          status === 'silent' ||
-          !current()
+          status === 'silent'
         ) {
+          return
+        }
+        if (
+          status === 'interrupted' ||
+          (status === 'refused' && initial.target.kind === 'remote')
+        ) {
+          interrupted()
+          return
+        }
+        if (!current()) {
           return
         }
         if (result.exitProven && status === 'lost') {
@@ -113,17 +135,9 @@ export class ChatWorkerMoves {
             {
               sessionId,
               fence,
+              moveTurn: initial.target.kind === 'remote' ? turn?.turnId : undefined,
               reason: 'the interrupted chat could not resume after switching accounts'
             },
-            deps
-          )
-        } else if (input.turn && (status === 'interrupted' || initial.target.kind === 'remote')) {
-          reportInterruptedChatWorker(
-            db,
-            initial.target,
-            initial.key.from,
-            sessionId,
-            input.turn.turnId,
             deps
           )
         } else if (status === 'refused') {
@@ -138,12 +152,14 @@ export class ChatWorkerMoves {
     escalate: (failure: StructuredAgentSessionRequestFailure) => void,
     bot: (failure: StructuredAgentSessionRequestFailure) => void
   ) {
-    const { clientMessageId, cancelledContinue, ...failure } = request
+    const { clientMessageId, workerRefusal, ...failure } = request
     const pending =
       clientMessageId && request.kind === 'refused-send' && this.pending.get(request.sessionId)
     if (pending && pending.operationId === clientMessageId) {
       pending.refusal ??= () => escalate(failure)
-    } else if (!cancelledContinue) {
+    } else if (workerRefusal) {
+      workerRefusal()
+    } else {
       escalate(failure)
     }
     bot(failure)

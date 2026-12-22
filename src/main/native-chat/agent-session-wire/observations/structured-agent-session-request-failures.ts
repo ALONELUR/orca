@@ -12,7 +12,7 @@ export type StructuredAgentSessionRequestFailure = {
   kind: 'turn' | 'refused-send'
   id: string
   clientMessageId?: string
-  cancelledContinue?: true
+  workerRefusal?: () => void
   outcome: 'failure' | 'interruption'
   /** Ordered with this session's journal writes; the callback runs only while this turn is current. */
   turn?: {
@@ -241,12 +241,10 @@ export class StructuredAgentSessionRequestFailures {
     const session = this.deps.sessions.get(sessionId)
     const child = session?.child
     const generation = child?.fence === request.fence ? child.generation : undefined
-    const cancelledContinue =
-      request.kind === 'refused-send' &&
-      clientMessageId &&
-      session?.cancelledWorkerContinue === clientMessageId
-    if (cancelledContinue) {
-      delete session.cancelledWorkerContinue
+    const pending = request.kind === 'refused-send' ? session?.workerContinue : undefined
+    const workerRefusal = pending?.id === clientMessageId ? pending?.refused : undefined
+    if (workerRefusal && session) {
+      delete session.workerContinue
     }
     const death = outcome === 'interruption' && ended ? { ...ended } : undefined
     const turn =
@@ -262,7 +260,7 @@ export class StructuredAgentSessionRequestFailures {
       agent: journal.identity.agent,
       kind: request.kind,
       id: request.id,
-      ...(cancelledContinue ? { cancelledContinue: true } : {}),
+      ...(workerRefusal ? { workerRefusal } : {}),
       ...(request.kind === 'refused-send' && clientMessageId ? { clientMessageId } : {}),
       outcome,
       turn,

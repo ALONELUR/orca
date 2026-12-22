@@ -1,3 +1,7 @@
+import type { StructuredAgentSessionHost } from '../../../../native-chat/agent-session-wire/host/structured-agent-session-host'
+import { isOrcaSessionId } from '../../../../../shared/agent-session/identity/orca-session-address'
+import { canonicalOrcaSessionId } from '../../addressing/session-lineage/canonical-orca-session-id'
+import { resolveLineageRunningSession } from '../../addressing/session-lineage/structured-session-lineage'
 import type { OrchestrationDb } from '../../db/orchestration-db'
 import { readWorkerPresence } from '../../db/worker-presence/worker-presence-store'
 import { sessionIdFromStructuredWorkerIncarnation } from '../../terminal-authority/structured-sessions/structured-worker-incarnation'
@@ -27,33 +31,62 @@ export function reportInterruptedChatWorker(
   )
 }
 
+export function workerRestartChats(
+  host: StructuredAgentSessionHost,
+  automatic: boolean,
+  cutByLastRun: ReadonlySet<string>
+) {
+  const {
+    restartResume,
+    deps: { store }
+  } = host
+  return {
+    cutByLastRun: automatic ? cutByLastRun : new Set<string>(),
+    lineageRoot: (id: string) => (isOrcaSessionId(id) ? canonicalOrcaSessionId(id) : id),
+    open: (id: string) => host.revealSession(id).catch(() => null),
+    lastOutput: (id: string) => host.readStatusSummary(id)?.lastAssistantMessage,
+    offeredCuts: restartResume.offeredCuts,
+    cutOf: restartResume.cutOf,
+    stoppedTurn: automatic ? restartResume.stoppedTurn : undefined,
+    releasedChat: (root: string) => {
+      const live = resolveLineageRunningSession({ getRecord: store.getConversation }, root)
+      if (
+        live.kind === 'here' &&
+        live.record.ownerObservation.claimStatus === 'released' &&
+        !host.agentRunning(live.sessionId)
+      ) {
+        return live.sessionId
+      }
+      return undefined
+    }
+  }
+}
+
+type SavedStop = {
+  dispatchId: string
+  root: string
+  sessionId: string
+  turnId: string
+  seen: number | undefined
+  remote: boolean
+}
+
 export function reportSavedInterruption(
   { db, reportDeps }: { db: OrchestrationDb; reportDeps: WorkerTurnStopReportDeps },
-  {
-    dispatchId,
-    root,
-    sessionId,
-    turnId,
-    seen,
-    remote
-  }: {
-    dispatchId: string
-    root: string
-    sessionId: string
-    turnId: string
-    seen: number | undefined
-    remote: boolean
-  }
+  stop: SavedStop
 ) {
+  const { dispatchId, root, sessionId, turnId, seen, remote } = stop
   const presence = readWorkerPresence(db, dispatchId)
   if (
     presence?.generation !== seen ||
-    presence?.presence === 'gone' ||
-    presence?.presence === 'resting'
+    (!remote && (presence?.presence === 'resting' || presence?.presence === 'gone'))
   ) {
     return
   }
   if (remote) {
+    if (presence?.fence === `interrupted:${sessionId}:${turnId}`) {
+      return
+    }
     const attachment = db.getRemoteDispatchAttachment(dispatchId)
     if (
       attachment?.state === 'ready' &&

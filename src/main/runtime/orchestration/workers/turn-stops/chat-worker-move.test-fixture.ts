@@ -140,6 +140,7 @@ export async function worker({
       .run(mintStructuredWorkerHandle(), dispatch.id)
   return {
     input,
+    snapshot,
     handle,
     db,
     dispatch,

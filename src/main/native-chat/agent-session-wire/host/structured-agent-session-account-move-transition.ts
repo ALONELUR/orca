@@ -106,6 +106,7 @@ export type Result =
   | { outcome: 'interrupted-without-resume'; exitProven: boolean; reason: string }
 export type WorkerMove = {
   assigned: boolean
+  lateRefusal?: () => void
   current: () => boolean
   finish: (result: Result, status: 'lost' | 'refused' | 'interrupted' | 'silent') => void
 }

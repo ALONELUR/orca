@@ -41,7 +41,7 @@ export type RestartWorkerStopReportDeps = {
   resuming?: (dispatchId: string) => boolean
   /** Opens a chat so its status is read from its journal; null when this host runs no chats. */
   chats: {
-    /** Only these chats were cut by the run that just ended; no other worker chat is opened. */
+    releasedChat?: (root: string) => string | undefined
     cutByLastRun: ReadonlySet<string>
     /** The /clear root a session continues, which its Dispatch names. */
     lineageRoot: (sessionId: string) => string
@@ -84,7 +84,7 @@ async function reportCutChat(
     return
   }
   await chats.open(sessionId)
-  const cut = await chats.cutOf(sessionId, offered)
+  const cut = chats.cutByLastRun.has(sessionId) ? await chats.cutOf(sessionId, offered) : null
   if (!cut) {
     const turnId = await chats.stoppedTurn?.(sessionId)
     if (turnId) {
@@ -213,13 +213,11 @@ export async function reportWorkerStopsAcrossRestart(
     throw error
   }
   // Fenced before the offers are read: a continuation that starts during the read supersedes its cut.
-  const seen = new Map(
-    openDispatchIds(db).map((id) => [id, readWorkerPresence(db, id)?.generation] as const)
-  )
+  const seen = new Map(openDispatchIds(db).map((id) => [id, readWorkerPresence(db, id)] as const))
   const paired = readyRemoteWorkers(db)
   for (const { dispatchId, sessionId } of paired) {
     if (sessionId) {
-      seen.set(dispatchId, readWorkerPresence(db, dispatchId)?.generation)
+      seen.set(dispatchId, readWorkerPresence(db, dispatchId))
     }
   }
   // Unread offers leave every chat to a person; terminals are decided all the same.
@@ -239,8 +237,23 @@ export async function reportWorkerStopsAcrossRestart(
     if (!chats || !offered) {
       return
     }
-    for (const cut of cutsByRoot.get(rootId) ?? []) {
-      visit(id, () => reportCutChat(deps, chats, id, cut, rootId, offered, seen.get(id), remote))
+    const before = seen.get(id)
+    const visitChat = (chat: string) =>
+      visit(id, () =>
+        reportCutChat(deps, chats, id, chat, rootId, offered, before?.generation, remote)
+      )
+    const cuts = cutsByRoot.get(rootId)
+    if (cuts) {
+      cuts.forEach(visitChat)
+    } else if (
+      chats.stoppedTurn &&
+      (remote || before?.presence === 'working') &&
+      !awaitingDecision?.has(rootId)
+    ) {
+      const chat = chats.releasedChat?.(rootId)
+      if (chat) {
+        visitChat(chat)
+      }
     }
   }
   // A chat whose cut still waits on a person's decision stays silent until that person acts.
