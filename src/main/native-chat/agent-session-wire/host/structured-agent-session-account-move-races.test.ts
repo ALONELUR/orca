@@ -108,17 +108,30 @@ it.each(['deadline', 'revoked', 'selection', 'read', 'write'])(
   15000
 )
 
-it('reports a Stop during start before handover as interrupted without resume', async () => {
-  const input = await (await busy())()
-  const release = rig.holdNextStart()
-  const move = rig.host.moveAccount(input)
-  await eventually(() => expect(rig.starts).toHaveBeenCalledTimes(2))
-  const cancelled = stop()
-  await cancelled
-  release()
-  expect(await move).toMatchObject({ outcome: 'interrupted-without-resume', exitProven: true })
-  expect(rig.dispatch).toHaveBeenCalledTimes(1)
-})
+it.each([false, true])(
+  'allows another move after Stop during start before handover, later send %s',
+  async (send) => {
+    const snapshot = await busy(false)
+    const input = await snapshot()
+    const release = rig.holdNextStart()
+    const move = rig.host.moveAccount(input)
+    await eventually(() => expect(rig.starts).toHaveBeenCalledTimes(2))
+    const cancelled = stop()
+    await cancelled
+    release()
+    expect(await move).toMatchObject({ outcome: 'interrupted-without-resume', exitProven: true })
+    expect(rig.dispatch).toHaveBeenCalledTimes(1)
+    await eventually(() => expect(rig.host.startingSessionIds()).not.toContain(id))
+    if (send) {
+      const fence = rig.store.requireWritableRecord(id).lease.runtimeFence
+      await rig.settleAccepted(await rig.workingSend({ fence }), 'later')
+    }
+    expect(rig.host.collaboratorsForTests().sessions.get(id)?.restartSelection).toBeUndefined()
+    expect(await rig.host.moveAccount(await snapshot())).toEqual(
+      send ? { outcome: 'assigned' } : { outcome: 'refused', reason: 'queue-paused' }
+    )
+  }
+)
 
 it.each([
   'generation',
