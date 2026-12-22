@@ -222,6 +222,7 @@ export type HostAccountOptions = StructuredSendHostParams & {
   targetAccount?: TargetAccount
   continuation?: true
   admitted?: () => void | Promise<void>
+  usageLimitContinuationOfTurnItemId?: string
 }
 
 export async function finishHostSend(
@@ -274,6 +275,8 @@ export async function beforeSend(
   if (blocked) {
     return blocked
   }
+  const quota =
+    caller === 'trusted-local:usage-limit-continue' && params.usageLimitContinuationOfTurnItemId
   const restart =
     params.continuation && caller === STRUCTURED_AGENT_SESSION_RESTART_CONTINUATION_CALLER
   const target = params.targetAccount
@@ -288,7 +291,7 @@ export async function beforeSend(
       !params.expectedContinuationLaunch ||
       (record?.provider !== 'claude' && record?.provider !== 'codex') ||
       record.location.wslDistro !== null ||
-      !restart)
+      !(restart || quota))
   ) {
     throw new RestartContinuationSupersededError()
   }
