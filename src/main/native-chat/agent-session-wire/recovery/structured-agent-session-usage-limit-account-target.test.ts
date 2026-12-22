@@ -20,11 +20,17 @@ it('targets the selected account only for a moved cut with a current witness', a
   const admitted: [string, string | null | undefined][] = []
   const holds = new UsageLimitAccountHolds()
   let witness = 'c'
-  const run = async (id: string, mode: 'move' | 'stale' | 'reset' | 'legacy') => {
-    const home = { ...HIT, path: `/homes/${id}` }
+  type Mode = 'move' | 'stale' | 'changed' | 'missing' | 'reset' | 'legacy' | 'antigravity'
+  const run = async (id: string, mode: Mode) => {
+    let current = true
+    const provider = mode === 'antigravity' ? mode : 'codex'
+    const home = {
+      variable: provider === 'antigravity' ? 'GEMINI_HOME' : HIT.variable,
+      path: `/homes/${id}`
+    }
     const record = agentSessionRecordFixture({
       sessionId: id,
-      provider: 'codex',
+      provider,
       accountHome: home,
       launchedAccount: { fence: 3, accountId: id, route: 'managed', accountHome: home }
     })
@@ -34,7 +40,7 @@ it('targets the selected account only for a moved cut with a current witness', a
       turnEndedAt: ENDED,
       ...(mode === 'reset' ? { resetsAt: SWITCHED } : {})
     }
-    const launch = mode === 'reset' ? home : NEXT
+    const launch = mode === 'reset' ? home : { ...NEXT, variable: home.variable }
     // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: this send reads only the host record, witness and usage scope.
     const host = {
       store: { getRecord: () => record },
@@ -68,16 +74,20 @@ it('targets the selected account only for a moved cut with a current witness', a
       moveTarget:
         mode === 'legacy'
           ? undefined
-          : (_provider, binding) => ({
-              accountId: 'c',
-              current: () => binding.witness === witness
-            }),
+          : (_provider, binding) => {
+              if (mode === 'missing') {
+                return undefined
+              }
+              return { accountId: 'c', current: () => current && binding.witness === witness }
+            },
       send: async (params) => {
         if (mode === 'stale') {
+          current = false
+        } else if (mode === 'changed') {
           witness = 'd'
         }
         await params.beforeRun?.()
-        admitted.push([id, params.targetAccount?.accountId])
+        admitted.push([params.envelope.sessionId, params.targetAccount?.accountId])
         const clientMessageId = params.envelope.clientOperationId
         return {
           ok: true,
@@ -110,6 +120,9 @@ it('targets the selected account only for a moved cut with a current witness', a
   }
   await run('a', 'move')
   await run('b', 'stale')
+  await run('missing', 'missing')
+  await run('changed', 'changed')
+  await run('other', 'antigravity')
   holds.beginPass()
   await run('legacy', 'legacy')
   holds.beginPass()
@@ -117,6 +130,7 @@ it('targets the selected account only for a moved cut with a current witness', a
   await run('reset', 'reset')
   expect(admitted).toEqual([
     ['a', 'c'],
+    ['other', undefined],
     ['legacy', undefined],
     ['reset', undefined]
   ])
