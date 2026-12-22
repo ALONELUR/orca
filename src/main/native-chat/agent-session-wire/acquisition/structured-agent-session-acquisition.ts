@@ -59,9 +59,8 @@ export async function acquireOwner(
 ): Promise<{
   record: AgentSessionRecord
   acquisitionGeneration: string
-  accountHome?: AgentSessionAccountHome
-  accountKey?: string
-  accountTarget?: string
+  launched: { accountHome?: AgentSessionAccountHome; accountKey?: string; accountTarget?: string }
+  checkSuccessor?: () => void
 }> {
   const fence = record.lease.runtimeFence
   const spawnToken = record.lease.reservedSpawnToken
@@ -207,9 +206,6 @@ export async function acquireOwner(
       launchAccount: acquired.launchAccount,
       now: input.now()
     })
-    if (target) {
-      recordSuccessor(target, proved, acquired.acquisitionGeneration, acquired.launchAccount, fence)
-    }
     if (record.lease.claimStatus !== 'live') {
       recordStructuredChatAgentStart(
         {
@@ -237,9 +233,21 @@ export async function acquireOwner(
     return {
       record: proved,
       acquisitionGeneration: acquired.acquisitionGeneration,
-      ...(accountHome ? { accountHome } : {}),
-      ...(accountKey !== undefined ? { accountKey } : {}),
-      ...(accountTarget !== undefined ? { accountTarget } : {})
+      checkSuccessor: target
+        ? () =>
+            recordSuccessor(
+              target,
+              proved,
+              acquired.acquisitionGeneration,
+              acquired.launchAccount,
+              fence
+            )
+        : undefined,
+      launched: {
+        ...(accountHome ? { accountHome } : {}),
+        ...(accountKey !== undefined ? { accountKey } : {}),
+        ...(accountTarget !== undefined ? { accountTarget } : {})
+      }
     }
   } catch (error) {
     if (isAgentSessionPreSpawnError(error)) {

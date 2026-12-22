@@ -10,7 +10,6 @@ import type { StructuredAgentSessionMutationContext } from './structured-agent-s
 import { structuredAgentSessionConversationFence } from '../host/structured-agent-session-provider-child'
 import { agentJournalSubmissionKey } from '../../../../shared/agent-session/journal/agent-session-journal-item-key'
 import { isPromptCommand } from '../../../../shared/agent-session/lifecycle/stopping/agent-session-stopped-history'
-import { settleRestartSelection } from '../delivery/structured-agent-session-input-readiness'
 import { whileStructuredAgentSessionHandingOver } from '../delivery/structured-agent-session-handing-over'
 
 /** Never resend unknown outcomes. Explicit unrun proof requeues cards; direct sends retain refusal. */
@@ -109,13 +108,6 @@ export async function settleStructuredAgentSessionLateDispatch(
           } finally {
             place.release()
           }
-        }
-        // An unrun card goes back to its queue and keeps its check for the next delivery.
-        if (
-          settlement.state === 'accepted' ||
-          (settlement.state === 'rejected' && !settlement.unrun)
-        ) {
-          settleRestartSelection(session, input.clientMessageId)
         }
         const record = context.deps.store.getRecord(input.sessionId)
         const switchFence = record?.providerSwitchedAtFence

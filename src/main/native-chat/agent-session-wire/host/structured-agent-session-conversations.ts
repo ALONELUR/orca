@@ -1,4 +1,4 @@
-import { settleRestartSelection } from '../delivery/structured-agent-session-input-readiness'
+import { settlePublishedRestartSelection } from '../delivery/structured-agent-session-input-readiness'
 import type { AgentJournalCursor } from '../../../../shared/agent-session/journal/agent-session-journal-identity'
 import {
   isDisplayOnlySentRequest,
@@ -104,12 +104,8 @@ export class StructuredAgentSessionConversations extends Map<
         return
       }
       const owner = this.get(sessionId)
-      if (owner?.restartSelection && commit.publication?.promptDispatches) {
-        for (const dispatch of commit.publication.promptDispatches) {
-          if (dispatch.state !== 'pending') {
-            settleRestartSelection(owner, dispatch.clientMessageId)
-          }
-        }
+      if (owner?.restartSelection && commit.publication) {
+        settlePublishedRestartSelection(owner, commit.publication)
       }
       if (!isDisplayOnlySentRequest(commit)) {
         operational = true
